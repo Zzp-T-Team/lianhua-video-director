@@ -147,31 +147,43 @@ export const buildDefaultConfig = (overrides: Partial<PipelineConfig> = {}): Pip
     },
     clusterH3: {
       mode: 'local_cli',
-      preferredTaskMode: 'ref2va',
+      preferredTaskMode: 'keyframe',
       maxReferenceImages: 4,
       defaultDurationSec: 8,
       aspectRatio: '9:16',
-      megapixels: 0.98,
+      megapixels: 1.0,
       promptLanguage: 'en',
       maxConcurrency: 1,
       localCli: {
         repoDir: '/home/zitong/Minimax-H3-Turbo',
         venvPython: '/home/zitong/venvs/h3/bin/python',
+        inferenceScript: '/home/zitong/lianhua-e2e/scripts/cluster/inference_minimax_h3_adaptive.py',
         hfHubCache: '/mnt/hf-cache/hub',
         ref2vaLoraPath: '/home/zitong/videogen_dl/ref2v_turbo_4step_v0.1_bf16.safetensors',
         ref2vaSteps: 4,
-        baseLoraPath: '/home/zitong/videogen_dl/turbo_8step_v1.0.safetensors',
+        baseLoraPath: '/home/zitong/videogen_dl/minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors',
         baseSteps: 8,
-        gpuIds: [1],
+        baseVideoShift: 6,
+        baseAudioShift: 3,
+        gpuIds: [0],
         memoryLeaseScript: '/home/zitong/videogen_dl/MemoryConstructRun-wholelease.sh',
         checkRef2vaScript: '/home/zitong/videogen_dl/overnight/check_ref2va_ready.py',
         seedBase: 42,
-        referenceResizeMode: 'max',
+        referenceResizeMode: 'match',
+        memoryReserveMargin: '58GB',
+        upscale1080p: {
+          enabled: true,
+          scriptPath: '/home/zitong/lianhua-e2e/scripts/cluster/upscale_video_1080p.py',
+          modelPath: '/home/zitong/videogen_dl/realesr-general-x4v3.pth',
+          denoiseStrength: 0.3,
+          batchSize: 4,
+          crf: 16,
+        },
       },
     },
     generation: {
       aspectRatio: '9:16',
-      resolution: '768P',
+      resolution: '1080P',
       segmentDurationSec: 8,
       audioMode: 'stereo',
       tailSelectionMode: 'last',
@@ -195,7 +207,18 @@ export const buildDefaultConfig = (overrides: Partial<PipelineConfig> = {}): Pip
       ...base.clusterH3,
       ...(overrides.clusterH3 || {}),
       localCli: overrides.clusterH3?.localCli
-        ? { ...base.clusterH3.localCli!, ...overrides.clusterH3.localCli }
+        ? {
+            ...base.clusterH3.localCli!,
+            ...overrides.clusterH3.localCli,
+            ...(overrides.clusterH3.localCli.upscale1080p
+              ? {
+                  upscale1080p: {
+                    ...base.clusterH3.localCli!.upscale1080p!,
+                    ...overrides.clusterH3.localCli.upscale1080p,
+                  },
+                }
+              : {}),
+          }
         : base.clusterH3.localCli,
     },
     generation: { ...base.generation, ...(overrides.generation || {}) },

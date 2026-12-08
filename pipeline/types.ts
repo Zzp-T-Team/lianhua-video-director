@@ -95,6 +95,14 @@ export interface ClusterH3Config {
     seedBase?: number;
     referenceResizeMode?: 'match' | 'max' | 'diffusers';
     memoryReserveMargin?: string;
+    upscale1080p?: {
+      enabled: boolean;
+      scriptPath?: string;
+      modelPath: string;
+      denoiseStrength?: number;
+      batchSize?: number;
+      crf?: number;
+    };
   };
   /** HTTP gateway settings (compatible with MiniMax H3 v2 or scripts/cluster/h3_local_gateway.py). */
   httpGateway?: {

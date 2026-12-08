@@ -55,6 +55,11 @@ def _adaptive_load_pipeline(args, context, workflow, fsdp_mesh=None):
         if free_gib < 60.0:
             args.memory_reserve_margin = "6GB"
     pipe = _orig_load_pipeline(args, context, workflow, fsdp_mesh=fsdp_mesh)
+    if hasattr(pipe, "vae"):
+        if hasattr(pipe.vae, "enable_tiling"):
+            pipe.vae.enable_tiling()
+        if hasattr(pipe.vae, "enable_slicing"):
+            pipe.vae.enable_slicing()
     if not needs_group_offload:
         print(f"[adaptive-h3] free={free_gib:.1f} GiB >= {GROUP_OFFLOAD_THRESHOLD_GIB:.0f} GiB -> stock component offload", flush=True)
         return pipe

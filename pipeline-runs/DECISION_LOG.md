@@ -35,3 +35,8 @@
 - **[P0] 消除 Stage 5 脱敏替代词引发的雕花砖、脸部脏点与 `seg15` 起势降腕**（`pipeline/stages/stage5_keyframes.ts`）：将“方形陶土工艺块”改为素面无雕花红褐色粘土砖描述，停止向未受伤肤面注入 `weathered dust mark` 脏点。
 - **[P0] 统一 `糯糯` 单眼纱布贴锚点与清理 `seg02` 离屏人物描述**（`pipeline/stages/stage2_assets.ts`、`pipeline/stages/stage4_prompts.ts`）：锁定「仅右眼佩戴白色无菌医用单眼纱布贴（左眼露在外面）」，改写 `Two ophthalmic gauze patches / blindfolded` 冲突措辞；删除所有 `remain off-screen` 离屏人物描摹与背身不可见伤妆，补充 `6岁儿童相对成人身高比` 约束与纯音口语无字幕约束。
 - **[P2] 校准多模型审计口径与资产报告清点**（`pipeline/research/multiModelCouncil.ts`、`pipeline/stages/stage7_assemble.ts`）：`fromToCount` 改为仅统计行首顶层时间窗；为 `glm-5.3-flash` 增加空响应重试与 `reasoning_content` 兜底；Stage 7 资产清点覆盖所有带图片 MIME/frame 角色的资产。
+- **1080p 原生 9:16 1K 画质升级（已合入并打包）**：
+  - `pipeline/adapters/image2Adapter.ts`：取消 `9:16` 下的 `4:5` 分支，全量单幅资产与首帧统一 `1024×1824`。
+  - `pipeline/director/segmentMicroDirector.ts`：`preferredTaskMode: 'keyframe'` 强制全段走 `keyframe`，同场景尾帧串联封顶 2 代（`tailChainStreak < 2`）。
+  - `scripts/cluster/inference_minimax_h3_adaptive.py`：开启 `pipe.vae.enable_tiling()` + `enable_slicing()` 防止 `1.0MP` 197 帧解码 OOM。
+  - `scripts/cluster/upscale_video_1080p.py` + `pipeline/adapters/clusterH3Adapter.ts` + `pipeline/types.ts` + `pipeline/config.ts`：支持 `minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors`（`1.0MP` `768×1376`，`baseVideoShift=6`）并在 Stage 6 单段入库前自动调用纯 PyTorch `realesr-general-x4v3`（`denoiseStrength=0.3`）超分到 `1080×1920`，保证尾帧串联与 Stage 7 全链路原生 1K 竖屏输出。

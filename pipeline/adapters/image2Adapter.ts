@@ -75,11 +75,8 @@ export const preferredDimensionsForVariant = (variant: ImageVariant, projectAspe
   if (variant === 'five-view' || variant === 'turnaround' || variant === 'three-view') {
     return { width: 1536, height: 1024, logicalAspect: '3:2' };
   }
-  // Vertical short drama (9:16): native 9:16 vertical canvas (1024x1824, step-16 aligned) for full-body, locations, and keyframes
+  // Vertical short drama (9:16): native 9:16 vertical canvas (1024x1824, step-16 & step-32 aligned) for all single-panel assets & keyframes
   if (projectAspectRatio === '9:16') {
-    if (variant === 'portrait' || variant === 'close-up') {
-      return { width: 1024, height: 1280, logicalAspect: '4:5' };
-    }
     return { width: 1024, height: 1824, logicalAspect: '9:16' };
   }
   if (projectAspectRatio === '3:4') {

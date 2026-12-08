@@ -59,6 +59,7 @@ export const validateAndNormalizeEpisodeDirection = (
   let sameCameraStreak = 0;
   let prevLightingTerms: string[] = [];
   let prevTimelineTag: 'present' | 'flashback' = 'present';
+  let tailChainStreak = 0;
   const MOTIVATED_LIGHTING_SHIFT_RE = /火|烛|灯|闪|雷|日落|日出|天亮|天黑|熄灭|变暗|金光|发光|光芒|爆发|月光|月色|霓虹|萤火|熄/u;
   const CAMERA_CONTRAST_POOL = ['微距特写', '跟拍镜头', '低角度仰拍', '高角度俯拍', '移动镜头', '推镜头'] as const;
   const HIGH_RISK_REF2VA_CUE_RE = /(?:手机|屏幕|页面|转账|确认|礼品袋|砖头?|散落|积水|打|扇|拦|抓|跪|趴|回到现在|闪回|分钟前)/u;
@@ -124,12 +125,13 @@ export const validateAndNormalizeEpisodeDirection = (
 
     // Scene opening, timeline switch, multi-actor staging, or close prop/UI interaction uses a fresh 9:16
     // keyframe + 8-step i2va pixel lock so ref2va cannot drift subjects off-frame or hallucinate floating UI.
-    const chainFromPreviousTail = !isSceneOpening && !requiresPixelLock && rec.chainFromPreviousTail !== false;
+    // Cap continuous tail-frame chaining at 2 consecutive hops to prevent drift accumulation.
+    const canChainTail = !isSceneOpening && !requiresPixelLock && rec.chainFromPreviousTail !== false && tailChainStreak < 2;
+    const chainFromPreviousTail = canChainTail;
+    tailChainStreak = chainFromPreviousTail ? tailChainStreak + 1 : 0;
     const taskMode: 'ref2va' | 'keyframe' =
       clusterH3.preferredTaskMode === 'keyframe'
-        ? rec.taskMode === 'ref2va' && chainFromPreviousTail && !requiresPixelLock
-          ? 'ref2va'
-          : 'keyframe'
+        ? 'keyframe'
         : clusterH3.preferredTaskMode === 'auto'
           ? rec.taskMode === 'ref2va' && chainFromPreviousTail
             ? 'ref2va'

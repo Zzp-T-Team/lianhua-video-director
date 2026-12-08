@@ -322,7 +322,40 @@ export class ClusterH3Adapter {
     if (!mp4s.length) {
       throw new Error(`MiniMax H3 CLI succeeded but produced no MP4 in ${outDir}`);
     }
-    return this.ingestGeneratedVideoFile(path.join(outDir, mp4s[0]), { ...request, gpuId }, started);
+    let finalMp4Path = path.join(outDir, mp4s[0]);
+    if (cli.upscale1080p?.enabled) {
+      const srScript = cli.upscale1080p.scriptPath || path.resolve(process.cwd(), 'scripts/cluster/upscale_video_1080p.py');
+      const upscaledPath = path.join(outDir, `${request.clipKey}_1080p.mp4`);
+      const [targetW, targetH] = request.aspectRatio === '16:9' ? [1920, 1080] : [1080, 1920];
+      const srArgs = [
+        srScript,
+        '--input',
+        finalMp4Path,
+        '--output',
+        upscaledPath,
+        '--model-path',
+        cli.upscale1080p.modelPath,
+        '--target-width',
+        String(targetW),
+        '--target-height',
+        String(targetH),
+        '--denoise-strength',
+        String(cli.upscale1080p.denoiseStrength ?? 0.3),
+        '--batch-size',
+        String(cli.upscale1080p.batchSize ?? 4),
+        '--crf',
+        String(cli.upscale1080p.crf ?? 16),
+        ...(process.env.LIANHUA_FFMPEG_PATH ? ['--ffmpeg', process.env.LIANHUA_FFMPEG_PATH] : []),
+        ...(process.env.LIANHUA_FFPROBE_PATH ? ['--ffprobe', process.env.LIANHUA_FFPROBE_PATH] : []),
+      ];
+      const srEnv: NodeJS.ProcessEnv = { ...env, CUDA_VISIBLE_DEVICES: String(gpuId) };
+      const srRes = await spawnAsync(cli.venvPython, srArgs, { cwd: cli.repoDir, env: srEnv, logFile });
+      if (srRes.code !== 0 || !fs.existsSync(upscaledPath)) {
+        throw new Error(`1080p super-resolution failed for ${request.clipKey} (exit ${srRes.code}): ${srRes.stderr}`);
+      }
+      finalMp4Path = upscaledPath;
+    }
+    return this.ingestGeneratedVideoFile(finalMp4Path, { ...request, gpuId }, started);
   }
 
   private async runHttpGatewayClip(request: ClusterH3ClipRequest, started: number): Promise<ClusterH3ClipResult> {
