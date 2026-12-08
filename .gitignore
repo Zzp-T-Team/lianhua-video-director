@@ -80,3 +80,5 @@ release/
 /pipeline/dist/
 /pipeline-runs/*
 !/pipeline-runs/DECISION_LOG.md
+__pycache__/
+*.pyc
