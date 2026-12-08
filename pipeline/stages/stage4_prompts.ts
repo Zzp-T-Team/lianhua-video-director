@@ -125,6 +125,14 @@ const stripPhantomSceneDisclaimers = (prompt: string): string =>
     .replace(/,?\s*only identifiable portions of (?:these two|them|him|her) (?:remain visible|appear)(?: (?:to the side )?in the background| at the side of the frame)?/giu, ' cleanly visible in the background depth')
     .replace(/,?\s*(?:his|her|their) shoulder and back occupying the foreground edge/giu, '')
     .replace(/\bPortions of (?:the )?[^.\n]+? remain at the frame edges[^.\n]*\./giu, '')
+    .replace(/[^.\n]*\bremain(?:s)? off-screen(?:\s+throughout the shot)?[^.\n]*\./giu, '')
+    .replace(/\bAll\s+(?:two|three|four|other)\s+remain\s+off-screen[^.\n]*\./giu, '')
+    .replace(/\b(?:Two|Both)\s+white(?:\s+medical)?\s+ophthalmic\s+gauze\s+patches\s+cover\s+both\s+eyes\b/giu, 'A single sterile white medical ophthalmic gauze patch covers her right eye, leaving her left eye cleanly uncovered')
+    .replace(/\bWhite\s+medical\s+gauze\s+patches\s+cover\s+both\s+eyes\b/giu, 'A single sterile white medical ophthalmic gauze patch covers her right eye, leaving her left eye cleanly uncovered')
+    .replace(/\bblindfolded\b/giu, 'wearing a single white ophthalmic gauze patch over her right eye')
+    .replace(/\bDo not lay in looping footsteps[^.\n]*\./giu, 'Keep quiet ambient air between distinct footsteps.')
+    .replace(/电话另一端待定声源/gu, 'Unconfirmed off-screen adult caller')
+    .replace(/[ \t]{2,}/gu, ' ')
     .trim();
 
 const dedupeVoiceIdentityLines = (prompt: string): string => {
@@ -401,8 +409,8 @@ export const runStage4Prompts = async (input: {
           ? '闪回时空：柔和怀旧暖琥珀侧逆光与略广角居中构图，清晰区隔于现实冷峻写实线'
           : '';
       const v4HygieneCue = isKeyframeI2va
-        ? '本段为单镜 i2va 一镜到底（shotCount=1，禁止段内切 [Shot 2]），全段合并为 2–3 个清晰连续时间段（严格 ≤3 拍 From...to，不拆 0.5 秒以下的呼吸、停顿或衣物摩擦微区间）；焦点人物完整居于中央 70% 上半部安全区，绝不把多余配角肩背切在画框左右边缘'
-        : '本段严格单镜到底（shotCount=1），全段动作严格凝练为 2–3 个 From...to 时间节拍（严格 ≤3 拍，禁止拆分 4 拍以上微碎片）；subject_definitions 只写静态五官、明确左右发缝（例如 60/40 on her own left）、体型与当前着装，动作全部放入 detailed_description';
+        ? '本段为单镜 i2va 一镜到底（shotCount=1，禁止段内切 [Shot 2]），全段合并为 2–3 个清晰连续时间段（严格 ≤3 拍 From...to，不拆 0.5 秒以下的呼吸、停顿或衣物摩擦微区间）；只描写本帧实际可见人物及其可见部位的伤妆/道具（禁止写任何画外未入画人物位置或「remain off-screen」）；如涉及6岁儿童起身需写明成年与儿童相对身高比例（约成人腰胸高度）；所有对白仅做口语发音与自然嘴型，画面保持无字幕无浮字；焦点人物完整居于中央 70% 上半部安全区'
+        : '本段严格单镜到底（shotCount=1），全段动作严格凝练为 2–3 个 From...to 时间节拍（严格 ≤3 拍，禁止拆分 4 拍以上微碎片）；subject_definitions 只写静态五官、明确左右发缝（例如 60/40 on her own left）、体型与当前着装，动作全部放入 detailed_description；只描写画内实际出镜人物，保持画面无字幕无浮字';
       const cameraText = spec.cameraTerms.join('、') || showBible.globalCameraGrammar;
       const lightingText = spec.lightingTerms.join('、') || showBible.globalLightingMood;
       const extraText = sanitizeVisualStyleForVideo(

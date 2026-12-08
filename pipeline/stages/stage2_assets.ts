@@ -28,10 +28,10 @@ const cleanStyle = (showBible: ShowBiblePlan): string =>
 
 const sanitizeCardPromptText = (text: string): string =>
   text
-    .replace(/眼部(?:始终)?由?[^，。；\n]*?(?:布罩|眼罩)[^，。；\n]*/gu, '眼部佩戴干净的白色医用眼科纱布贴')
-    .replace(/(?:米白双层棉布|棉布|布制)?眼罩[^。；\n]*?打结/gu, '白色无菌医用眼科护眼纱布贴')
-    .replace(/扁布带绕至后脑[^，。；\n]*/gu, '医用无纺布贴边固定')
-    .replace(/蒙(?:着)?眼|布罩/gu, '佩戴白色医用眼科纱布贴');
+    .replace(/眼部(?:始终)?由?[^，。；\n]*?(?:布罩|眼罩)[^，。；\n]*/gu, '仅右眼佩戴干净的白色无菌医用眼科单眼纱布贴（左眼完整露在外面）')
+    .replace(/(?:米白双层棉布|棉布|布制)?眼罩[^。；\n]*?打结/gu, '右眼单眼白色无菌医用眼科护眼纱布贴')
+    .replace(/扁布带绕至后脑[^，。；\n]*/gu, '医用无纺布贴边固定于右眼框周')
+    .replace(/蒙(?:着)?眼|布罩/gu, '右眼佩戴白色无菌医用眼科单眼纱布贴（左眼露在外面）');
 
 const characterToPromptFields = (c: Character, showBible: ShowBiblePlan, outfitOverride?: string): Record<string, string> => ({
   name: c.name,

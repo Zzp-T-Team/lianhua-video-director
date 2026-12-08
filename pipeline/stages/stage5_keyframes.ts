@@ -41,20 +41,20 @@ const collectKeyframeReferences = (state: AppState, spec: SegmentDirectionSpec):
 
 const sanitizeKeyframeSafetyPhrasing = (text: string): string =>
   text
-    .replace(/额头流血|头破血流|满脸是血|血迹未止|嘴角流血|嘴角带血|嘴角及额角血迹延续|已额头流血/gu, '面带严肃疲惫神情、衣物略显风尘')
-    .replace(/(?:带着|仍有|带有明显|已有|少量干涸|少量|轻微)?(?:大块|清晰|既有)?(?:血迹|血痕|血渍|血点|鲜血|擦伤淡痕|流血|血)/gu, '风尘微尘印痕')
-    .replace(/(?:受伤(?:的)?|伤痕|伤口)/gu, '疲惫微尘的')
-    .replace(/(?:双眼)?(?:被)?(?:白布|黑布|布条|遮眼物)?(?:蒙住双眼|蒙住眼睛|蒙着?眼睛?|蒙眼|盲眼)/gu, '佩戴白色无菌医用眼科纱布贴')
+    .replace(/额头流血|头破血流|满脸是血|血迹未止|嘴角流血|嘴角带血|嘴角及额角血迹延续|已额头流血/gu, '面带严肃急切神情，额角留有轻微疲惫擦痕')
+    .replace(/(?:带着|仍有|带有明显|已有|少量干涸|少量|轻微)?(?:大块|清晰|既有)?(?:血迹|血痕|血渍|血点|鲜血|擦伤淡痕|流血|血)/gu, '轻微疲惫擦痕')
+    .replace(/(?:受伤(?:的)?|伤痕|伤口)/gu, '略显疲惫的')
+    .replace(/(?:双眼)?(?:被)?(?:白布|黑布|布条|遮眼物)?(?:蒙住双眼|蒙住眼睛|蒙着?眼睛?|蒙眼|盲眼)/gu, '右眼佩戴白色无菌医用眼科单眼纱布贴（左眼完整露在外面）')
     .replace(/(?:在地面上?|在地上)?(?:双膝)?跪(?:地|在地上|在地面|着|坐)/gu, '半蹲坐靠在低矮路缘旁')
-    .replace(/(?:单手)?(?:将砖举在身前|举着砖头?|高举砖头?|砖仍举着|举砖逼视|举砖怒视|举砖|挥砖砸向?|持砖|悬砖|砖头|砖块|红砖|青砖|砖)/gu, '手自然拿着一块方形陶土工艺块')
+    .replace(/(?:单手)?(?:将砖举在身前|举着砖头?|高举砖头?|砖仍举着|举砖逼视|举砖怒视|举砖|挥砖砸向?|持砖|悬砖|砖头|砖块|红砖|青砖|砖)/gu, '单手稳稳拿着一块素面无任何雕花纹路的普通红褐色建筑粘土砖块')
     .replace(/跪在积水边并?按住?(?:左侧)?额角|跪地按额|按住头侧?|按着?头|捂额|按额|捂着?(?:脸|面颊)/gu, '微俯身半蹲在积水旁轻扶额角抬头凝望')
-    .replace(/砸向头部|砸向|砸去|砍(?:你|断)?手脚|打出血|打耳光|扇打|扇了一巴掌|扇向|掌掴|逼近|反打|迎截|扣腕|抓腕/gu, '面对面平静沟通注视')
-    .replace(/\b(?:bloodstains?|bleeding|bloody|fresh\s+blood|open\s+wound|wound(?:ed)?|scuff|bruise|injur(?:y|ies|ed))\b/giu, 'weathered dust mark')
-    .replace(/\b(?:blindfolded|blindfold|eyes\s+covered(?:\s+with\s+(?:a\s+)?cloth)?|bandaged\s+eyes)\b/giu, 'wearing a neat sterile white medical ophthalmic gauze patch')
+    .replace(/砸向头部|砸向|砸去|砍(?:你|断)?手脚|打出血|打耳光|扇打|扇了一巴掌|扇向|掌掴|逼近|反打|迎截|扣腕|抓腕/gu, '面对面冷静戏剧对峙')
+    .replace(/\b(?:bloodstains?|bleeding|bloody|fresh\s+blood|open\s+wound|wound(?:ed)?|scuff|bruise|injur(?:y|ies|ed))\b/giu, 'subtle light forehead fatigue smudge')
+    .replace(/\b(?:blindfolded|blindfold|eyes\s+covered(?:\s+with\s+(?:a\s+)?cloth)?|bandaged\s+eyes)\b/giu, 'wearing a single sterile white medical ophthalmic gauze patch over her right eye with her left eye cleanly uncovered')
     .replace(/\b(?:kneeling|kneels|kneel|on\s+(?:her|his|both)\s+knees)\b/giu, 'crouching low beside the curb')
     .replace(/\b(?:slapped|slapping|slap|struck|striking|hit|hitting|punch(?:ing)?|attack(?:ing)?|assault|violence|threaten(?:ing)?|confrontation)\b/giu, 'calm dramatic dialogue')
-    .replace(/\b(?:raising|raised|brandishing|swinging|wielding)\s+(?:a\s+)?(?:red(?:dish(?:-brown)?)?\s+)?(?:construction\s+)?bricks?\b/giu, 'holding a rectangular terracotta clay block calmly at his side')
-    .replace(/\b(?:red(?:dish(?:-brown)?)?\s+)?(?:construction\s+)?bricks?\b/giu, 'rectangular terracotta clay block');
+    .replace(/\b(?:raising|raised|brandishing|swinging|wielding)\s+(?:a\s+)?(?:red(?:dish(?:-brown)?)?\s+)?(?:construction\s+)?bricks?\b/giu, 'holding a plain uncarved dark-red clay brick prop in one hand')
+    .replace(/\b(?:red(?:dish(?:-brown)?)?\s+)?(?:construction\s+)?bricks?\b/giu, 'plain uncarved dark-red clay brick prop');
 
 const buildCharacterOutfitAnchorLines = (input: {
   state: AppState;

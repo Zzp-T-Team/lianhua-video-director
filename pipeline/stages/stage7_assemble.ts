@@ -239,7 +239,11 @@ export const runStage7Assemble = async (input: {
     usageSummary.set(k, prev);
   }
 
-  const generatedImages = project.assets.filter((a) => a.mediaType === 'image' && !a.tags?.includes('extracted-tail-frame'));
+  const generatedImages = project.assets.filter(
+    (a) =>
+      (a.mediaType === 'image' || a.mimeType?.startsWith('image/') || a.role === 'first-frame' || a.role === 'last-frame')
+      && !a.tags?.includes('extracted-tail-frame'),
+  );
 
   const reportLines: string[] = [
     `# 端到端竖屏短剧生成交付报告`,
