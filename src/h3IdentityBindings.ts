@@ -96,9 +96,26 @@ interface H3DeliveryEnvelope {
 
 /** Read optional data item by item. Bad auxiliary records must not discard the
  * AI's body, and no identity, evidence or missing source mapping is invented. */
-const readAiAuthoredEnvelope = (value: Record<string, unknown>): H3DeliveryEnvelope => {
+const readAiAuthoredEnvelope = (value: Record<string, unknown>, depth = 0): H3DeliveryEnvelope => {
   const warnings: string[] = [];
-  const delivery: H3DeliveryEnvelope = { h3Prompt: (value.h3Prompt as string).trim(), envelope: true };
+  let rawH3 = (value.h3Prompt as string).trim();
+  if (depth < 2 && rawH3.startsWith('{')) {
+    try {
+      const nested = JSON.parse(rawH3);
+      if (record(nested) && typeof nested.h3Prompt === 'string' && nested.h3Prompt.trim()) {
+        return readAiAuthoredEnvelope({
+          ...nested,
+          ...(value.sceneCast !== undefined ? { sceneCast: value.sceneCast } : {}),
+          ...(value.canonicalPrompt !== undefined ? { canonicalPrompt: value.canonicalPrompt } : {}),
+          ...(value.identityBindings !== undefined ? { identityBindings: value.identityBindings } : {}),
+          ...(value.characterParticipation !== undefined ? { characterParticipation: value.characterParticipation } : {}),
+          ...(value.shotSourceIds !== undefined ? { shotSourceIds: value.shotSourceIds } : {}),
+          ...(value.shotMetadata !== undefined ? { shotMetadata: value.shotMetadata } : {}),
+        }, depth + 1);
+      }
+    } catch { /* Non-JSON braces stay in caller validation. */ }
+  }
+  const delivery: H3DeliveryEnvelope = { h3Prompt: rawH3, envelope: true };
   if (value.sceneCast !== undefined) delivery.sceneCast = readH3SceneCast(value.sceneCast);
   if (typeof value.canonicalPrompt === 'string' && value.canonicalPrompt.trim()) delivery.canonicalPrompt = value.canonicalPrompt.trim();
   else if (value.canonicalPrompt !== undefined) warnings.push('分镜排程附属数据无法读取，已保留提示词正文，排程待完善。');
@@ -169,10 +186,14 @@ const authoredSectionText = (value: Record<string, unknown>): string => AUTHORED
     return typeof section === 'string' && section.trim() ? [`${key}:\n${section.trim()}`] : [];
   }).join('\n\n');
 
-const looksLikeH3Body = (value: string): boolean => (
-  /(?:^|\n)\s*(?:subject_definitions|integrated_multimodal_description|detailed_description)\s*[:：]/u.test(value)
-  || /\[Shot\s*\d+\]/u.test(value)
-);
+const looksLikeH3Body = (value: string): boolean => {
+  const trimmed = value.trimStart();
+  if (trimmed.startsWith('{')) return false;
+  return (
+    /(?:^|\n)\s*(?:subject_definitions|integrated_multimodal_description|detailed_description)\s*[:：]/u.test(value)
+    || /\[Shot\s*\d+\]/u.test(value)
+  );
+};
 
 /** The model sometimes returns the finished H3 body as section fields, or one
  * level under another object, instead of a string named h3Prompt. That text is

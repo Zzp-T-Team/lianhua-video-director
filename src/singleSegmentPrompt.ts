@@ -579,14 +579,27 @@ export const renderDeliveredH3Performance = (delivery: ReturnType<typeof readH3D
   const voiceOnlyCharacters = (performance.characters || []).filter((entry) => entry.name
     && declaredVoiceIds.has(entry.characterId) && !bindings.characters.some((item) => item.characterId === entry.characterId));
   for (const entry of bindings.characters) if (entry.subjectToken) subjectTokens.set(entry.characterId, entry.subjectToken);
+  const boundCharacterNames = new Set<string>();
+  for (const b of bindings.characters) {
+    if (b.name?.trim()) boundCharacterNames.add(b.name.trim());
+  }
+  for (const sc of sourceCharacters) {
+    if (!bindings.characters.some((b) => b.characterId === sc.id)) continue;
+    if (sc.name?.trim()) boundCharacterNames.add(sc.name.trim());
+  }
+  const activeSceneCast = (delivery.sceneCast || []).filter(
+    (member) => !boundCharacterNames.has(member.name.trim()),
+  );
+  const visibleSceneCastNames = new Set(activeSceneCast.map((member) => member.name.trim()));
+  const seenVoiceLines = new Set<string>();
   for (const line of (sections.get('subject_definitions') || '').split(/\r?\n/u)) {
+    const trimmedLine = line.trimStart();
     const owner = bindings.characters.find((entry) => Boolean(entry.referenceAnchor && line.includes(entry.referenceAnchor))
-      || Boolean(entry.subjectToken && line.trimStart().startsWith(entry.subjectToken)));
-    // Only our generated voice-definition form and the exact name in this
-    // plan establish a voice-only owner; aliases and arbitrary prose do not.
+      || Boolean(entry.subjectToken && trimmedLine.startsWith(entry.subjectToken)));
+    const voiceMatch = trimmedLine.match(/^(?:Voice identity:\s*|声音身份[:：]\s*)(.+?)(?:\s*\(S\d+\))?(?:[,，。.:\s]|$)/u);
     const voiceOwners = voiceOnlyCharacters.filter((entry) => ['Voice identity: ', '声音身份: '].some((prefix) => {
       const start = `${prefix}${entry.name}`;
-      return line.trimStart().startsWith(start) && /^(?:\s+\(S\d+\))?(?:\s*[,，。.]|$)/u.test(line.trimStart().slice(start.length));
+      return trimmedLine.startsWith(start) && /^(?:\s+\(S\d+\))?(?:\s*[,，。.]|$)/u.test(trimmedLine.slice(start.length));
     }));
     const definitionOwner = owner || (voiceOwners.length === 1 ? voiceOwners[0] : undefined);
     if (definitionOwner) {
@@ -596,10 +609,17 @@ export const renderDeliveredH3Performance = (delivery: ReturnType<typeof readH3D
       }
       const audio = [...line.matchAll(/<Audio\s+(\d+)>/gu)].map((match) => Number(match[1]));
       if (audio.length) characterAudio.set(definitionOwner.characterId, audio);
+    } else if (voiceMatch) {
+      const voiceName = voiceMatch[1].trim();
+      // Drop stale Voice identity duplicates for bound characters or visible sceneCast members
+      if (!boundCharacterNames.has(voiceName) && !visibleSceneCastNames.has(voiceName) && !seenVoiceLines.has(voiceName)) {
+        seenVoiceLines.add(voiceName);
+        otherDefinitions.push(line);
+      }
     } else if (line.trim()) otherDefinitions.push(line);
   }
-  if (delivery.sceneCast?.length) {
-    const cast = h3SceneCastPresentation(delivery.sceneCast, new Set(performance.shots.map(({ shotIndex }) => shotIndex)),
+  if (activeSceneCast.length) {
+    const cast = h3SceneCastPresentation(activeSceneCast, new Set(performance.shots.map(({ shotIndex }) => shotIndex)),
       mode === 'full-reference', [delivery.h3Prompt, ...subjectTokens.values()].join('\n'));
     otherDefinitions.push(...cast.definitions);
     performance.shots = performance.shots.map((shot) => {
@@ -882,8 +902,16 @@ export async function generateSingleSegmentPrompt(
         const allowance = stage === 'convert' || seedance ? undefined : allowances[stage];
         try {
           const requestSystem = stage === 'translate' ? scopedSystem : omitCopiedEnglishExamples(scopedSystem);
-          response = await input.request(requestSystem, scopedUser, stage, allowance ? { maxTokens: allowance.maxTokens }
-            : stage === 'convert' && canAuthorDialogue && reviewWithAi ? { jsonObject: true } : undefined);
+          const wantsJsonObject = sourceDocumentTranslation
+            || (stage === 'convert' && canAuthorDialogue && reviewWithAi)
+            || (!seedance && stage === 'review');
+          const transportOptions = allowance || wantsJsonObject
+            ? {
+              ...(allowance ? { maxTokens: allowance.maxTokens } : {}),
+              ...(wantsJsonObject ? { jsonObject: true as const } : {}),
+            }
+            : undefined;
+          response = await input.request(requestSystem, scopedUser, stage, transportOptions);
           break;
         } catch (error) {
           assertCurrent();

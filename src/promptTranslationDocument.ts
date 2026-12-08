@@ -526,16 +526,47 @@ export const buildPromptTranslationDocument = (input: BuildPromptTranslationDocu
   return input.identityBindings?.performance ? withPerformanceTranslation(document, input.identityBindings.performance) : document;
 };
 
+const parseLooseJsonPayload = (raw: string): unknown => {
+  const cleaned = raw.trim().replace(/^```(?:json)?\s*/iu, '').replace(/\s*```$/u, '');
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1));
+    }
+    throw new Error('Invalid translation JSON');
+  }
+};
+
 const translationValues = (response: unknown): Map<string, string> => {
   let value = response;
   if (typeof value === 'string') {
-    try { value = JSON.parse(value.trim().replace(/^```(?:json)?\s*/iu, '').replace(/\s*```$/u, '')); }
+    try { value = parseLooseJsonPayload(value); }
     catch { return new Map(); }
   }
-  if (value && typeof value === 'object' && !Array.isArray(value) && 'slots' in value) value = (value as { slots: unknown }).slots;
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>;
+    if ('slots' in obj) value = obj.slots;
+    else if ('translations' in obj) value = obj.translations;
+    else if ('items' in obj) value = obj.items;
+  }
   const values = new Map<string, string>();
   if (Array.isArray(value)) for (const item of value) {
-    if (item && typeof item === 'object' && typeof item.id === 'string' && typeof item.text === 'string') values.set(item.id, item.text);
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id
+      : typeof rec.slotId === 'string' ? rec.slotId
+      : typeof rec.slot_id === 'string' ? rec.slot_id : '';
+    const text = typeof rec.text === 'string' ? rec.text
+      : typeof rec.translation === 'string' ? rec.translation
+      : typeof rec.translated === 'string' ? rec.translated
+      : typeof rec.english === 'string' ? rec.english
+      : typeof rec.translatedText === 'string' ? rec.translatedText
+      : typeof rec.content === 'string' ? rec.content
+      : typeof rec.value === 'string' ? rec.value : '';
+    if (id && text) values.set(id, text);
   }
   else if (value && typeof value === 'object') for (const [id, text] of Object.entries(value)) if (typeof text === 'string') values.set(id, text);
   return values;

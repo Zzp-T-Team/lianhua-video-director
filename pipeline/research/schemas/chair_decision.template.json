@@ -1,0 +1,37 @@
+{
+  "model": "Claude 5.5 Opus (High)",
+  "quotaSource": "antigravity_account_quota",
+  "overallScores": {
+    "visualSharpness": 8.0,
+    "verticalFraming": 7.0,
+    "continuity": 6.0,
+    "storyFidelity": 7.0,
+    "promptHygiene": 6.0,
+    "average": 6.8
+  },
+  "executiveSummary": "主决策者 Claude 5.5 Opus (High) 的最终裁定总结（200字以内）",
+  "consensusFindings": [
+    {
+      "severity": "P0",
+      "title": "问题标题",
+      "agreedBy": [
+        "gpt-6.2-sol",
+        "deepseek-v4.1-flash",
+        "glm-5.3-flash",
+        "Gemini Neon"
+      ],
+      "evidence": "具体拼图行帧/提示词遥测证据",
+      "targetStageOrFile": "pipeline/stages/stage4_prompts.ts",
+      "concreteChange": "根因修复方案（遵循 AGENTS.md，不增加运行时内容拦截/重复请求）"
+    }
+  ],
+  "deputyAlignmentNotes": [
+    "与副决策者 Gemini Neon 的协同/差异采纳说明"
+  ],
+  "disagreementsOrNuances": [
+    "保留的关键分歧或已知硬件/分辨率权衡"
+  ],
+  "nextLoopActions": [
+    "按 ROI 排序的下一轮 ResearchLoop 工程改造动作"
+  ]
+}

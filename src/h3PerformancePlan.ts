@@ -339,7 +339,10 @@ export const renderH3PerformancePlan = (input: RenderH3PerformancePlanInput): Re
         const timing = output.length ? '' : time(event);
         output.push(timing + wordless(names(silentActors), silentActors.length));
       }
-      if (event.soundDescription?.trim()) output.push(sentence(event.soundDescription, language));
+      const rawSound = (event.soundDescription || '').trim();
+      if (rawSound && !/^(?:none|n\/a|无|无声)[。.!]*$/iu.test(rawSound)) {
+        output.push(sentence(rawSound, language));
+      }
       const rendered = output.join(en ? ' ' : '');
       events.push({ eventId: event.eventId, kind: 'action', referenceAnchor: rendered });
       return rendered;
@@ -404,7 +407,20 @@ export const renderH3PerformancePlan = (input: RenderH3PerformancePlanInput): Re
     return rendered;
   };
 
-  const voiceOnlyDefinitions = (plan.characters || []).filter((entry) => !entries.has(entry.characterId) && speakerTokens.has(entry.characterId))
+  const seenVoiceOnly = new Set<string>();
+  const extraSubjectDefsText = input.subjectDefinitions || '';
+  const voiceOnlyDefinitions = (plan.characters || [])
+    .filter((entry) => {
+      if (entries.has(entry.characterId) || !speakerTokens.has(entry.characterId)) return false;
+      const charName = name(entry.characterId).trim();
+      if (!charName || seenVoiceOnly.has(charName)) return false;
+      // Do not emit a duplicate "Voice identity" line when the character is already bound visually in subjectDefinitions.
+      if (new RegExp(`<Subject\\s+\\d+>\\s*(?:is\\s+|是\\s*)?${charName.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}(?![\\p{L}\\p{N}])`, 'u').test(extraSubjectDefsText)) {
+        return false;
+      }
+      seenVoiceOnly.add(charName);
+      return true;
+    })
     .map((entry) => {
       const audio = input.characterAudio?.get(entry.characterId) || [];
       return sentence(`${en ? 'Voice identity' : '声音身份'}: ${name(entry.characterId)}${audio.length ? `${en ? ', referenced from ' : '，声音参考为'}${audio.map((number) => `<Audio ${number}>`).join(', ')}` : ''}`, language);
@@ -505,8 +521,30 @@ export const renderH3PerformancePlan = (input: RenderH3PerformancePlanInput): Re
       .filter((entry) => identityShotIndex.get(entry.characterId) === index)
       .map((entry) => entry.referenceAnchor).join('\n');
     const openingExtras = !fullReference && !index ? [...voiceOnlyDefinitions, preamble].filter(Boolean).join('\n') : '';
+    const seenVocals = new Map<string, number>();
+    const dedupedEvents: typeof shot.events = [];
+    for (const event of shot.events) {
+      if (event.kind !== 'visual' && event.kind !== 'speech') {
+        const key = `${event.startSec ?? shot.startSec}:${event.endSec ?? ''}:${[...(event.speakerCharacterIds || [])].sort().join(',')}`;
+        const prevIdx = seenVocals.get(key);
+        if (prevIdx !== undefined) {
+          const prev = dedupedEvents[prevIdx];
+          if (prev && prev.kind !== 'visual' && prev.kind !== 'speech') {
+            if (!prev.speakerAction?.trim() && event.speakerAction?.trim()) {
+              prev.speakerAction = event.speakerAction;
+            }
+            if ((!prev.reactions || !prev.reactions.length) && event.reactions?.length) {
+              prev.reactions = [...event.reactions];
+            }
+          }
+          continue;
+        }
+        seenVocals.set(key, dedupedEvents.length);
+      }
+      dedupedEvents.push({ ...event });
+    }
     return [marker, identitiesHere, openingExtras, visual ? sentence(authored(visual), language) : '',
-      ...shot.events.map((event) => renderEvent(event, shot))].filter(Boolean).join('\n');
+      ...dedupedEvents.map((event) => renderEvent(event, shot))].filter(Boolean).join('\n');
   });
   const definitions = [...renderedCharacters.map((entry) => entry.referenceAnchor), ...voiceOnlyDefinitions];
   if (input.subjectDefinitions?.trim()) definitions.push(input.subjectDefinitions.trim());

@@ -1,0 +1,94 @@
+{
+  "runId": "short-drama-2ep-vertical",
+  "runDir": "./pipeline-runs/short-drama-2ep-vertical",
+  "scriptSource": {
+    "mode": "local_file",
+    "localPath": "./pipeline-runs/input-episodes.json",
+    "bookId": "prj_c10cd770c277",
+    "artifactId": "art_d18f983a1323",
+    "episodes": [4, 5]
+  },
+  "textPool": {
+    "director": {
+      "enabled": true,
+      "provider": "openai_compatible",
+      "baseUrl": "https://webaiproxy.top/v1",
+      "apiKey": "${WEBAIPROXY_API_KEY}",
+      "model": "gpt-6.2-sol",
+      "temperature": 0.35,
+      "maxTokens": 16384,
+      "vision": true
+    },
+    "worker": {
+      "enabled": true,
+      "provider": "openai_compatible",
+      "baseUrl": "https://webaiproxy.top/v1",
+      "apiKey": "${WEBAIPROXY_API_KEY}",
+      "model": "gpt-6.1-sol",
+      "temperature": 0.45,
+      "maxTokens": 32768,
+      "vision": false
+    },
+    "vision": {
+      "enabled": true,
+      "provider": "openai_compatible",
+      "baseUrl": "https://webaiproxy.top/v1",
+      "apiKey": "${WEBAIPROXY_API_KEY}",
+      "model": "gpt-6.2-sol",
+      "temperature": 0.2,
+      "maxTokens": 4096,
+      "vision": true
+    },
+    "maxConcurrency": 3
+  },
+  "imagePool": {
+    "enabled": true,
+    "backend": "openai",
+    "imageProtocol": "openai-compatible",
+    "baseUrl": "https://webaiproxy.top/v1",
+    "apiKey": "${WEBAIPROXY_API_KEY}",
+    "model": "gpt-image-2",
+    "workflowJson": "",
+    "comfyuiPathMode": "preset",
+    "comfyuiPromptPath": "/prompt",
+    "comfyuiWorkflows": [],
+    "activeComfyuiWorkflowId": null,
+    "maxConcurrency": 2
+  },
+  "clusterH3": {
+    "mode": "local_cli",
+    "preferredTaskMode": "auto",
+    "maxReferenceImages": 4,
+    "defaultDurationSec": 8,
+    "aspectRatio": "9:16",
+    "megapixels": 0.8,
+    "promptLanguage": "en",
+    "maxConcurrency": 1,
+    "localCli": {
+      "repoDir": "/home/zitong/Minimax-H3-Turbo",
+      "venvPython": "/home/zitong/venvs/h3/bin/python",
+      "inferenceScript": "/home/zitong/lianhua-e2e/scripts/cluster/inference_minimax_h3_adaptive.py",
+      "hfHubCache": "/mnt/hf-cache/hub",
+      "ref2vaLoraPath": "/home/zitong/videogen_dl/ref2v_turbo_4step_v0.1_bf16.safetensors",
+      "ref2vaSteps": 4,
+      "baseLoraPath": "/home/zitong/videogen_dl/turbo_8step_v1.0.safetensors",
+      "baseSteps": 8,
+      "gpuIds": [0],
+      "memoryLeaseScript": "/home/zitong/videogen_dl/MemoryConstructRun-wholelease.sh",
+      "checkRef2vaScript": "/home/zitong/videogen_dl/overnight/check_ref2va_ready.py",
+      "seedBase": 42,
+      "referenceResizeMode": "match",
+      "memoryReserveMargin": "58GB"
+    }
+  },
+  "generation": {
+    "aspectRatio": "9:16",
+    "resolution": "768P",
+    "segmentDurationSec": 8,
+    "targetTotalDurationSec": 120,
+    "audioMode": "stereo",
+    "tailSelectionMode": "last",
+    "crossSceneTransitionSec": 0,
+    "smokeSingleSegment": false
+  }
+}

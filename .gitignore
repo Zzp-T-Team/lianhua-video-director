@@ -73,3 +73,10 @@ release/
 /多功能提示词模版15S.md
 /多功能提示词模版5S.md
 /莲华视频导演台-完整改造方案.md
+
+# Local Electron runtime profile, node compile cache, built CLI bundle, and E2E run dumps/configs.
+/data/
+/runtime-temp/
+/pipeline/dist/
+/pipeline-runs/*
+!/pipeline-runs/DECISION_LOG.md
