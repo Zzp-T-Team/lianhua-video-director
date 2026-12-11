@@ -10,18 +10,10 @@ import type { EpisodeScript } from '../types';
 export const isFormattedShortDramaScript = (rawText: string): boolean => {
   const text = rawText.trim();
   if (!text) return false;
-  const hasActionTriangles = /(?:^|
-)\s*[△▲][^
-]+/u.test(text);
-  const hasSceneHeader = /(?:^|
-)\s*(?:\*\*)?第\s*\d+\s*场/u.test(text);
-  const dialogueCount = [...text.matchAll(/(?:^|
-)\s*(?:\*\*[^*
-]{1,20}\*\*|[^\s:：△▲#*-]{1,8}(?:[（(][^)）
-]{1,14}[)）])?)\s*[:：]\s*[^
-]+/gu)].length;
-  const hasCastList = /(?:^|
-)\s*(?:出场人物|主要人物|登场人物)[:：]/u.test(text);
+  const hasActionTriangles = /(?:^|\n)\s*[△▲][^\n]+/u.test(text);
+  const hasSceneHeader = /(?:^|\n)\s*(?:\*\*)?第\s*\d+\s*场/u.test(text);
+  const dialogueCount = [...text.matchAll(/(?:^|\n)\s*(?:\*\*[^*\n]{1,20}\*\*|[^\s:：△▲#*-]{1,8}(?:[（(][^)）\n]{1,14}[)）])?)\s*[:：]\s*[^\n]+/gu)].length;
+  const hasCastList = /(?:^|\n)\s*(?:出场人物|主要人物|登场人物)[:：]/u.test(text);
   return (hasActionTriangles && dialogueCount >= 1) || (hasSceneHeader && dialogueCount >= 2) || (hasCastList && dialogueCount >= 2);
 };
 
@@ -50,8 +42,7 @@ export const adaptProseToShortDramaScript = async (input: {
       `**第1场｜00:00—00:${String(Math.min(59, desiredDuration)).padStart(2, '0')}**`,
       `△${episode.rawText.replace(/\s+/gu, ' ').slice(0, 160)}`,
       `**主角（冷静）**：这一切从现在开始做个了断。`,
-    ].join('
-');
+    ].join('\n');
     return {
       ...episode,
       rawText: adaptedText,
@@ -72,8 +63,7 @@ export const adaptProseToShortDramaScript = async (input: {
     '7. 集尾最后 4 秒必须留出情绪反转、身份揭晓或冲突悬念卡点（Cliffhanger）。',
     '8. 忠于原文核心人物关系、剧情事件与时代背景，不凭空捏造无关支线。',
     '只输出严格合法的 JSON 对象：{"episodeTitle": "string", "annotatedDurationSec": number, "formattedScript": "markdown string"}。',
-  ].join('
-');
+  ].join('\n');
 
   const userPayload = {
     bookTitle: episode.bookTitle,

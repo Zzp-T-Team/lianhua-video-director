@@ -231,7 +231,7 @@ export const fetchEpisodesFromSource = async (config: ScriptSourceConfig): Promi
       'if artifact_id:',
       '    row = conn.execute("SELECT p.id, p.name, a.id, v.content FROM artifacts a JOIN projects p ON p.id = a.project_id JOIN artifact_versions v ON v.artifact_id = a.id AND v.version = a.current_version WHERE a.id = ? LIMIT 1", (artifact_id,)).fetchone()',
       'else:',
-      '    row = conn.execute("SELECT p.id, p.name, a.id, v.content FROM artifacts a JOIN projects p ON p.id = a.project_id JOIN artifact_versions v ON v.artifact_id = a.id AND v.version = a.current_version WHERE p.id = ? AND a.type = 'script' ORDER BY a.updated_at DESC LIMIT 1", (book_id,)).fetchone()',
+      '    row = conn.execute("SELECT p.id, p.name, a.id, v.content FROM artifacts a JOIN projects p ON p.id = a.project_id JOIN artifact_versions v ON v.artifact_id = a.id AND v.version = a.current_version WHERE p.id = ? AND a.type = \'script\' ORDER BY a.updated_at DESC LIMIT 1", (book_id,)).fetchone()',
       'if not row:',
       '    raise SystemExit(f"No script artifact found for book={book_id} artifact={artifact_id}")',
       'print(json.dumps({"bookId": row[0], "bookTitle": row[1], "artifactId": row[2], "markdown": row[3]}, ensure_ascii=False))',

@@ -283,7 +283,6 @@ export class ProducerTaskBoardManager {
       }),
       ``,
     ];
-    return lines.join('
-');
+    return lines.join('\n');
   }
 }

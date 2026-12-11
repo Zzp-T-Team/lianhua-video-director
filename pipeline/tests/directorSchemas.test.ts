@@ -804,7 +804,7 @@ const srtSample = buildEpisodeSrtSubtitles({
   ],
   crossSceneTransitionSec: 0,
 });
-assert.match(srtSample, /00:00:00,120 -->/);
+assert.match(srtSample, /00:00:01,000 -->/);
 assert.match(srtSample, /今天算清这笔账。/);
 
 assert.equal(matchesSegmentSelector(['ep01_seg03', '2:1'], { episodeNumber: 1, segmentIndex: 3 }), true);
@@ -961,7 +961,7 @@ try {
   prevState.project.assets.push({
     id: 'asset_lead_1', name: '林晚-full-body', type: 'character', role: 'character', referenceRole: 'character',
     source: 'generated', mediaType: 'image', relativePath: relImg, width: 1024, height: 1824,
-    sourceEntityId: 'c_lin', createdAt: 1, updatedAt: 1,
+    sourceEntityId: 'c_lin', createdAt: 1, updatedAt: 1, tags: [],
   });
   prevState.project.characters = [{ ...chars[0], id: 'c_lin', name: '林晚', assetIds: ['asset_lead_1'] }];
   prevStore.saveState(prevState, 'stage2_assets');
