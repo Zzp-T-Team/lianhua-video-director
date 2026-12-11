@@ -285,7 +285,7 @@ export const auditPipelineRun = (runDir: string): RunTelemetryAudit => {
     const cjk = noDlg.match(/[\u4e00-\u9fff]+/gu) || [];
     const leftoverCjk = cjk.reduce((acc, s) => acc + s.length, 0);
     const negativeHits = NEGATIVE_PHRASE_PATTERNS.flatMap((re) => txt.match(re) || []);
-    const fromToCount = (txt.match(/^From\s+\d+(?:\.\d+)?\s+to\s+\d+(?:\.\d+)?\s+seconds/gmi) || []).length;
+    const fromToCount = (txt.match(/\bFrom\s+\d+(?:\.\d+)?\s+to\s+\d+(?:\.\d+)?\s+seconds/gi) || []).length;
     return {
       file,
       chars: txt.length,
@@ -365,19 +365,14 @@ export const createStrictPoolRequest = (baseConfig: Pick<TextApiConfig, 'baseUrl
           if ((resp.status === 524 || resp.status >= 500) && attempt < 2) continue;
           throw err;
         }
-        const parsed = JSON.parse(raw) as {
-          choices?: Array<{ message?: { content?: string; reasoning_content?: string } }>;
-        };
-        const msg = parsed.choices?.[0]?.message;
-        const text = msg?.content?.trim()
-          ? msg.content
-          : (msg?.reasoning_content && /"scores"\s*:/.test(msg.reasoning_content) ? msg.reasoning_content : '');
+        const parsed = JSON.parse(raw) as { choices?: Array<{ message?: { content?: string } }> };
+        const text = parsed.choices?.[0]?.message?.content;
         if (!text || !text.trim()) {
           throw new Error(`Pool discussant ${model} returned empty content`);
         }
         return text;
       } catch (err) {
-        if (attempt < 2 && err instanceof Error && /fetch failed|timeout|abort|ECONNRESET|empty content/iu.test(err.message)) {
+        if (attempt < 2 && err instanceof Error && /fetch failed|timeout|abort|ECONNRESET/iu.test(err.message)) {
           await new Promise((r) => setTimeout(r, 1500));
           continue;
         }

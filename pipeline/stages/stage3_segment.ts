@@ -12,14 +12,27 @@ import { buildVideoCreativeDirection } from '../../src/videoCreativeDirection';
 import { buildVideoSceneContext } from '../../src/videoSceneContext';
 import { findVisualStyleDefinition } from '../../src/visualStyles';
 import type { AppState, VideoSequencePlan } from '../../src/types';
+import { computeSpeechFirstDurationFloorSec } from '../adapters/scriptSource';
 import type { TextPoolRouter } from '../adapters/textPoolRouter';
 import { directEpisodeSegmentsWithDirector } from '../director/segmentMicroDirector';
 import type { PipelineProjectStore } from '../runtime/projectStore';
-import type { EpisodeDirectionPlan, PipelineConfig, RunManifest, ShowBiblePlan } from '../types';
+import {
+  computeEpisodeExitWorldState,
+  readWorldStateIfExists,
+  WORLD_STATE_ARTIFACT_NAME,
+} from '../runtime/worldState';
+import type {
+  EpisodeDirectionPlan,
+  EpisodeWorldState,
+  PipelineConfig,
+  RunManifest,
+  ShowBiblePlan,
+} from '../types';
 
 export interface Stage3Output {
   plansByEpisode: Record<number, VideoSequencePlan>;
   directionPlans: Record<number, EpisodeDirectionPlan>;
+  exitWorldState?: EpisodeWorldState;
 }
 
 const buildMockSemanticPlan = (input: SemanticSequencePlanningInput, planId: string): VideoSequencePlan => {
@@ -135,109 +148,125 @@ export const runStage3Segment = async (input: {
 
   const segDur = config.generation.segmentDurationSec;
   const totalTarget = config.generation.targetTotalDurationSec;
-  const targetForEpisode = (epMeta: RunManifest['episodes'][number]): number | undefined => {
+  const targetForEpisode = (epMeta: RunManifest['episodes'][number], speechFloorSec: number): number | undefined => {
     if (epMeta.annotatedDurationSec && epMeta.annotatedDurationSec > 0) {
-      return Math.max(segDur, Math.round(epMeta.annotatedDurationSec / segDur) * segDur);
+      const annotated = Math.max(segDur, Math.round(epMeta.annotatedDurationSec / segDur) * segDur);
+      return Math.max(annotated, speechFloorSec);
     }
     if (totalTarget && manifest.episodes.length > 0) {
-      return Math.max(segDur, Math.round(totalTarget / manifest.episodes.length / segDur) * segDur);
+      const requested = Math.max(segDur, Math.round(totalTarget / manifest.episodes.length / segDur) * segDur);
+      return Math.max(requested, speechFloorSec);
     }
-    return undefined;
+    return speechFloorSec > segDur ? speechFloorSec : undefined;
   };
 
-  for (const epMeta of manifest.episodes) {
-    const doc = project.sourceDocuments.find((d) => d.id === epMeta.chapterId);
-    if (!doc) continue;
-    const chapterScenes = project.scenes.filter((s) => s.chapterId === doc.id);
-    const sceneContext = buildVideoSceneContext({
-      locations: project.locations,
-      assets: project.assets,
-      chapterId: doc.id,
-    });
-
-    const perEpisodeTarget = targetForEpisode(epMeta);
-    const durationMode = perEpisodeTarget ? 'fixed' : 'ai-estimated';
-    const planId = epMeta.sequencePlanId || `semantic_ep${epMeta.episodeNumber}_${Date.now()}`;
-
-    const planningInput: SemanticSequencePlanningInput = {
-      title: doc.name,
-      story: doc.content,
-      segmentDurationSec: segDur,
-      durationMode,
-      ...(durationMode === 'fixed' ? { requestedTotalDurationSec: perEpisodeTarget } : {}),
-      directorSettingsFingerprint: fingerprint,
-      creativeDirection,
-      pacing: {
-        pace: showBible.defaultPace,
-        directorCategory: showBible.directorCategory,
-        directorStyle: showBible.directorStyleName,
-        directorStyleSummary: showBible.directorStyleSummary,
-        extraRequirement: `${showBible.globalCameraGrammar}\n【MiniMax H3 8秒单段物理承载上限】每 8 秒片段只承载 1–2 个连续物理动作与对应对白，禁止在同一 8 秒段内塞入换衣+照镜+长距离移动+多人争执，避免模型跳帧或空摇穿帮。\n【时间线与场次硬边界】绝对禁止把「闪回/几十分钟前」的结尾节拍与「回到现在」的现实节拍合并在同一 8 秒段内；遇「第N场」或「回到现在/闪回」时空切换必须切断并独立成段。`,
-      },
-      characterContinuity: project.characters.map((c) => ({
-        id: c.id,
-        name: c.name,
-        aliases: c.aliases,
-        baseCharacterId: c.baseCharacterId,
-        baseName: c.baseName,
-        formLabel: c.formLabel,
-        variantOf: c.variantOf,
-        transformationType: c.transformationType,
-        gender: c.gender,
-        apparentAge: c.apparentAge,
-        actualAge: c.actualAge,
-        voiceProfile: c.voiceProfile,
-        height: c.height,
-        race: c.race,
-        morphology: c.morphology,
-        bodyPlan: c.bodyPlan,
-        appearance: c.appearance,
-        outfit: c.outfit,
-        signatureProps: c.signatureProps,
-        personality: c.personality,
-        motionHabits: c.motionHabits,
-        anchor: c.anchor,
-        negativeContinuity: c.negativeContinuity,
-      })),
-      sceneContext,
-      sourceSceneIds: chapterScenes.map((s) => s.id),
-      shotMode: 'auto',
-    };
-
-    let plan: VideoSequencePlan;
-    if (mockMode) {
-      plan = buildMockSemanticPlan(planningInput, planId);
-    } else {
-      const started = Date.now();
-      try {
-        plan = await requestSemanticSequencePlan(router.configFor('worker'), planningInput, undefined, { planId });
-      } catch (error) {
-        if (error instanceof SemanticSequenceSelfAssessmentError && planningInput.durationMode === 'fixed') {
-          plan = await requestSemanticSequencePlan(
-            router.configFor('worker'),
-            { ...planningInput, durationMode: 'ai-estimated', requestedTotalDurationSec: undefined },
-            undefined,
-            { planId },
-          );
-        } else {
-          throw error;
-        }
-      }
-      store.appendUsage({
-        timestamp: new Date().toISOString(),
-        stage: 'stage3_segment',
-        role: 'worker',
-        model: router.configFor('worker').model,
-        label: `semanticSequencePlan:ep${epMeta.episodeNumber}`,
-        durationMs: Date.now() - started,
-        ok: true,
-        meta: { segments: plan.segments.length, totalDurationSec: plan.totalDurationSec, fitStatus: plan.fitStatus },
+  // Phase 1: Parallel Semantic Sequence Segmentation across all episodes
+  const segmentedEpisodes = await Promise.all(
+    manifest.episodes.map(async (epMeta) => {
+      const doc = project.sourceDocuments.find((d) => d.id === epMeta.chapterId);
+      if (!doc) return undefined;
+      const chapterScenes = project.scenes.filter((s) => s.chapterId === doc.id);
+      const sceneContext = buildVideoSceneContext({
+        locations: project.locations,
+        assets: project.assets,
+        chapterId: doc.id,
       });
-    }
 
-    plan.chapterId = doc.id;
-    epMeta.sequencePlanId = plan.id;
+      const speechFloorSec = computeSpeechFirstDurationFloorSec(doc.content, segDur);
+      epMeta.speechFloorDurationSec = speechFloorSec;
+      const perEpisodeTarget = targetForEpisode(epMeta, speechFloorSec);
+      const durationMode = perEpisodeTarget ? 'fixed' : 'ai-estimated';
+      const planId = epMeta.sequencePlanId || `semantic_ep${epMeta.episodeNumber}_${Date.now()}`;
 
+      const planningInput: SemanticSequencePlanningInput = {
+        title: doc.name,
+        story: doc.content,
+        segmentDurationSec: segDur,
+        durationMode,
+        ...(durationMode === 'fixed' ? { requestedTotalDurationSec: perEpisodeTarget } : {}),
+        directorSettingsFingerprint: fingerprint,
+        creativeDirection,
+        pacing: {
+          pace: showBible.defaultPace,
+          directorCategory: showBible.directorCategory,
+          directorStyle: showBible.directorStyleName,
+          directorStyleSummary: showBible.directorStyleSummary,
+          extraRequirement: `${showBible.globalCameraGrammar}\n【MiniMax H3 单段物理承载上限】每段只承载 1–2 个连续物理动作与对应对白，禁止在同一段内塞入换衣+照镜+长距离移动+多人争执。\n【时间线与场次硬边界】绝对禁止把「闪回/几十分钟前」的结尾节拍与「回到现在」的现实节拍合并在同一段内；遇「第N场」或「回到现在/闪回」时空切换必须切断并独立成段。`,
+        },
+        characterContinuity: project.characters.map((c) => ({
+          id: c.id,
+          name: c.name,
+          aliases: c.aliases,
+          baseCharacterId: c.baseCharacterId,
+          baseName: c.baseName,
+          formLabel: c.formLabel,
+          variantOf: c.variantOf,
+          transformationType: c.transformationType,
+          gender: c.gender,
+          apparentAge: c.apparentAge,
+          actualAge: c.actualAge,
+          voiceProfile: c.voiceProfile,
+          height: c.height,
+          race: c.race,
+          morphology: c.morphology,
+          bodyPlan: c.bodyPlan,
+          appearance: c.appearance,
+          outfit: c.outfit,
+          signatureProps: c.signatureProps,
+          personality: c.personality,
+          motionHabits: c.motionHabits,
+          anchor: c.anchor,
+          negativeContinuity: c.negativeContinuity,
+        })),
+        sceneContext,
+        sourceSceneIds: chapterScenes.map((s) => s.id),
+        shotMode: 'auto',
+      };
+
+      let plan: VideoSequencePlan;
+      if (mockMode) {
+        plan = buildMockSemanticPlan(planningInput, planId);
+      } else {
+        const started = Date.now();
+        try {
+          plan = await requestSemanticSequencePlan(router.configFor('worker'), planningInput, undefined, { planId });
+        } catch (error) {
+          if (error instanceof SemanticSequenceSelfAssessmentError && planningInput.durationMode === 'fixed') {
+            plan = await requestSemanticSequencePlan(
+              router.configFor('worker'),
+              { ...planningInput, durationMode: 'ai-estimated', requestedTotalDurationSec: undefined },
+              undefined,
+              { planId },
+            );
+          } else {
+            throw error;
+          }
+        }
+        store.appendUsage({
+          timestamp: new Date().toISOString(),
+          stage: 'stage3_segment',
+          role: 'worker',
+          model: router.configFor('worker').model,
+          label: `semanticSequencePlan:ep${epMeta.episodeNumber}`,
+          durationMs: Date.now() - started,
+          ok: true,
+          meta: { segments: plan.segments.length, totalDurationSec: plan.totalDurationSec, fitStatus: plan.fitStatus },
+        });
+      }
+
+      plan.chapterId = doc.id;
+      epMeta.sequencePlanId = plan.id;
+      return { epMeta, doc, plan };
+    }),
+  );
+
+  // Phase 2: Micro-Direction with rolling Cross-Episode WorldState propagation (Ep1 exit -> Ep2 entry)
+  let rollingWorldState: EpisodeWorldState | undefined =
+    manifest.exitWorldState || readWorldStateIfExists(config.runDir);
+
+  for (const item of segmentedEpisodes) {
+    if (!item) continue;
+    const { epMeta, doc, plan } = item;
     project.sequencePlans = [
       ...project.sequencePlans.filter((p) => p.id !== plan.id && p.chapterId !== doc.id),
       plan,
@@ -254,13 +283,32 @@ export const runStage3Segment = async (input: {
       clusterH3: config.clusterH3,
       characters: project.characters,
       locations: project.locations,
+      props: project.props,
       entityCardPlan: manifest.entityCardPlan,
+      initialWorldState: rollingWorldState,
+      dynamicClipDuration: config.generation.dynamicClipDuration !== false,
+      enableJCutOverlap: config.generation.enableJCutOverlap !== false,
     });
     directionPlans[epMeta.episodeNumber] = epDirection;
     manifest.directionPlans[epMeta.episodeNumber] = epDirection;
     store.writeJsonArtifact(`03_direction_ep${String(epMeta.episodeNumber).padStart(2, '0')}.json`, epDirection);
+
+    rollingWorldState = computeEpisodeExitWorldState({
+      previousWorldState: rollingWorldState,
+      episodeNumber: epMeta.episodeNumber,
+      episodeTitle: doc.name,
+      plan,
+      directionPlan: epDirection,
+      project,
+      entityCardPlan: manifest.entityCardPlan,
+    });
+  }
+
+  if (rollingWorldState) {
+    manifest.exitWorldState = rollingWorldState;
+    store.writeJsonArtifact(WORLD_STATE_ARTIFACT_NAME, rollingWorldState);
   }
 
   store.markStageCompleted(manifest, 'stage3_segment', state);
-  return { plansByEpisode, directionPlans };
+  return { plansByEpisode, directionPlans, exitWorldState: rollingWorldState };
 };

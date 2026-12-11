@@ -1,4 +1,3 @@
-import { useCallback, useSyncExternalStore } from 'react';
 import type { VideoGenerationRuntime } from './videoGenerationTypes';
 
 export const VIDEO_RUNTIME_FIELDS = [
@@ -10,7 +9,6 @@ export const VIDEO_RUNTIME_FIELDS = [
 
 export type VideoRuntimeSnapshot = Readonly<Record<string, VideoGenerationRuntime>>;
 const EMPTY_RUNTIME_SNAPSHOT: VideoRuntimeSnapshot = Object.freeze(Object.create(null) as Record<string, VideoGenerationRuntime>);
-const noSubscription = () => () => {};
 
 /** Engine callbacks may carry an entire job via object spread. Never retain
  * its frozen prompts, image data, connection or other project-sized objects. */
@@ -166,14 +164,3 @@ export function createVideoRuntimeStore(options: VideoRuntimeStoreOptions = {}):
   };
 }
 
-export function useVideoTaskRuntime(taskId: string, store?: VideoRuntimeStore, fallback?: VideoGenerationRuntime): VideoGenerationRuntime | undefined {
-  const subscribe = useCallback((listener: () => void) => store ? store.subscribeTask(taskId, listener) : noSubscription(), [store, taskId]);
-  const getSnapshot = useCallback(() => store ? store.getTaskSnapshot(taskId) : fallback, [store, taskId, fallback]);
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-}
-
-/** Use in the generation-task view, never in the application root. */
-export function useVideoRuntimes(store?: VideoRuntimeStore, fallback: VideoRuntimeSnapshot = EMPTY_RUNTIME_SNAPSHOT): VideoRuntimeSnapshot {
-  const getSnapshot = useCallback(() => store?.getSnapshot() ?? fallback, [store, fallback]);
-  return useSyncExternalStore(store?.subscribe || noSubscription, getSnapshot, getSnapshot);
-}

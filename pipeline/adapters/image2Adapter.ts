@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { requestImageModel } from '../../src/services/llm';
+import { requestImageModelConcurrent } from '../../src/services/llm';
 import { readGeneratedImageDimensions } from '../../src/imageDimensions';
 import { resolveImageResolution } from '../../src/imageResolution';
 import { createId } from '../../src/storage';
@@ -75,8 +75,11 @@ export const preferredDimensionsForVariant = (variant: ImageVariant, projectAspe
   if (variant === 'five-view' || variant === 'turnaround' || variant === 'three-view') {
     return { width: 1536, height: 1024, logicalAspect: '3:2' };
   }
-  // Vertical short drama (9:16): native 9:16 vertical canvas (1024x1824, step-16 & step-32 aligned) for all single-panel assets & keyframes
+  // Vertical short drama (9:16): native 9:16 vertical canvas (1024x1824, step-16 aligned) for full-body, locations, and keyframes
   if (projectAspectRatio === '9:16') {
+    if (variant === 'portrait' || variant === 'close-up') {
+      return { width: 1024, height: 1280, logicalAspect: '4:5' };
+    }
     return { width: 1024, height: 1824, logicalAspect: '9:16' };
   }
   if (projectAspectRatio === '3:4') {
@@ -160,7 +163,7 @@ export class Image2PoolAdapter {
           height: dims.height,
         });
 
-        const result = await requestImageModel(
+        const result = await requestImageModelConcurrent(
           this.config,
           {
             prompt: input.prompt,

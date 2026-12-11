@@ -7,7 +7,7 @@ installStreamingChatFetchShim();
 import { fetchEpisodesFromSource } from './adapters/scriptSource';
 import { TextPoolRouter } from './adapters/textPoolRouter';
 import { createNodeLinuxVideoDesktop } from './runtime/nodeVideoDesktop';
-import { runEndToEndPipeline } from './orchestrator';
+import { runEndToEndPipeline, runSurgicalRetake } from './orchestrator';
 import {
   finalizeCouncilWithChairs,
   gatherPoolDiscussants,
@@ -15,7 +15,13 @@ import {
   type DeputyChairReview,
   type PrimaryChairRuling,
 } from './research/multiModelCouncil';
-import { ORDERED_STAGES, type RunManifest, type StageName } from './types';
+import {
+  ORDERED_STAGES,
+  type ClusterH3BackendMode,
+  type ProducerTaskBoard,
+  type RunManifest,
+  type StageName,
+} from './types';
 
 const parseArgs = (argv: string[]) => {
   const command = argv[0] || 'help';
@@ -41,11 +47,38 @@ const asStage = (value: string | boolean | undefined): StageName | undefined => 
   throw new Error(`Invalid stage '${value}'. Must be one of: ${ORDERED_STAGES.join(', ')}`);
 };
 
-const runProbe = async (configPath?: string) => {
+const VALID_VIDEO_MODES: readonly ClusterH3BackendMode[] = [
+  'minimax_api',
+  'runninghub_api',
+  'http_gateway',
+  'local_cli',
+  'comfyui',
+  'mock',
+];
+
+const applyScriptFlags = (config: ReturnType<typeof loadPipelineConfig>, flags: Record<string, string | boolean>) => {
+  if (typeof flags.script === 'string' && flags.script.trim()) {
+    config.scriptSource.mode = 'local_file';
+    config.scriptSource.localPath = path.resolve(flags.script.trim());
+    const stem = path.basename(config.scriptSource.localPath, path.extname(config.scriptSource.localPath));
+    if (!flags.book) config.scriptSource.bookId = stem;
+  }
+  if (typeof flags.title === 'string' && flags.title.trim()) {
+    config.scriptSource.bookTitle = flags.title.trim();
+  }
+  if (typeof flags['adapt-prose'] === 'string') {
+    const mode = flags['adapt-prose'].trim();
+    if (mode === 'auto' || mode === 'always' || mode === 'never') {
+      config.scriptSource.autoAdaptProse = mode;
+    }
+  }
+};
+
+const runProbe = async (configPath?: string, flags: Record<string, string | boolean> = {}) => {
   const config = loadPipelineConfig(configPath);
+  applyScriptFlags(config, flags);
   const report: Record<string, unknown> = {};
 
-  // 1. FFmpeg / FFprobe
   const desktop = createNodeLinuxVideoDesktop({
     assetRoot: path.join(config.runDir, 'probe-assets'),
     checkpointDir: path.join(config.runDir, 'probe-ckpt'),
@@ -58,11 +91,11 @@ const runProbe = async (configPath?: string) => {
     desktop.dispose();
   }
 
-  // 2. Script Source
   try {
     const eps = await fetchEpisodesFromSource(config.scriptSource);
     report.scriptSource = {
       ok: true,
+      mode: config.scriptSource.mode,
       bookTitle: eps[0]?.bookTitle,
       episodes: eps.map((e) => ({
         episodeNumber: e.episodeNumber,
@@ -75,7 +108,6 @@ const runProbe = async (configPath?: string) => {
     report.scriptSource = { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 
-  // 3. Text Pool (6.2sol & 6.1sol)
   const router = new TextPoolRouter({
     director: config.textPool.director,
     worker: config.textPool.worker,
@@ -100,17 +132,31 @@ const runProbe = async (configPath?: string) => {
     }
   }
 
-  // 4. Cluster H3 local files check
   if (config.clusterH3.mode === 'local_cli' && config.clusterH3.localCli) {
     const cli = config.clusterH3.localCli;
-    report.clusterH3 = {
+    report.videoBackend = {
       mode: 'local_cli',
       repoExists: fs.existsSync(path.join(cli.repoDir, 'inference_minimax_h3.py')),
       venvPythonExists: fs.existsSync(cli.venvPython),
       ref2vaLoraExists: fs.existsSync(cli.ref2vaLoraPath),
       baseLoraExists: fs.existsSync(cli.baseLoraPath),
-      memoryLeaseExists: cli.memoryLeaseScript ? fs.existsSync(cli.memoryLeaseScript) : false,
     };
+  } else if (config.clusterH3.mode === 'minimax_api' || config.clusterH3.mode === 'http_gateway') {
+    report.videoBackend = {
+      mode: config.clusterH3.mode,
+      baseUrl: config.clusterH3.httpGateway?.baseUrl,
+      model: config.clusterH3.httpGateway?.model || 'MiniMax-H3',
+      hasApiKey: Boolean(config.clusterH3.httpGateway?.apiKey),
+    };
+  } else if (config.clusterH3.mode === 'runninghub_api') {
+    report.videoBackend = {
+      mode: 'runninghub_api',
+      baseUrl: config.clusterH3.runningHub?.baseUrl || 'https://www.runninghub.ai',
+      appId: config.clusterH3.runningHub?.appId,
+      hasApiKey: Boolean(config.clusterH3.runningHub?.apiKey),
+    };
+  } else {
+    report.videoBackend = { mode: config.clusterH3.mode };
   }
 
   console.log(JSON.stringify(report, null, 2));
@@ -122,25 +168,33 @@ const main = async () => {
 
   if (command === 'help' || command === '--help') {
     console.log(`
-Lianhua End-to-End Video Director CLI
+Lianhua Headless Multi-Agent End-to-End Short-Drama Director CLI
 
 Commands:
-  probe   --config <path>                              Check FFmpeg, script source, 6.2sol/6.1sol pool & Cluster H3
-  run     --config <path> [--smoke-single-segment]     Run full Stage 0 -> Stage 7 pipeline
-          [--resume-from <stage>] [--stop-after <stage>]
-          [--book <bookId>] [--episodes 4,5] [--run-dir <dir>]
-  inspect --run-dir <dir>                              Print current RunManifest summary
-  council --run-dir <dir> --config <path>              Run API-pool discussants (gpt-6.2-sol, deepseek, glm) & export brief
-  council-decide --run-dir <dir> --deputy-json <path>  Merge Gemini Neon (deputy) & Claude 5.5 Opus High (primary) decisions
-                 --chair-json <path>
-  meta-council --runs <d1,d2,...> --config <path>      Prepare cross-genre ResearchLoop meta brief for account-quota chairs
-               --out-dir <dir>
+  run            [--config <path>] [--script <txt|md|json>] [--title <showTitle>]
+                 [--adapt-prose auto|always|never]
+                 [--video-mode minimax_api|runninghub_api|http_gateway|local_cli|mock]
+                 [--tail-mode last|ai-assisted]
+                 [--inherit-from <prevRunDir>] [--replan-bible] [--cast-dir <precastDir>]
+                 [--enable-tts] [--post-dub-tts]
+                 [--bgm <audioFile>] [--bgm-dir <moodBgmDir>] [--bgm-volume <0.14>] [--stingers]
+                 [--burn-subtitles] [--no-title-badge] [--no-dynamic-duration] [--no-loudnorm]
+                 [--rerun-segments <ep01_seg03,1:4>] [--smoke-single-segment]
+                 [--resume-from <stage>] [--stop-after <stage>] [--run-dir <dir>]
+  retake         --run-dir <dir> [--config <path>]          Closed-loop surgical retake from Council/audit findings
+                 [--max-per-episode <3>] [--include-p2] [--dry-run]
+  probe          [--config <path>] [--script <path>]        Check FFmpeg, script source, LLM pool & video backend
+  inspect        --run-dir <dir>                            Print RunManifest & deliverables summary
+  tasks          --run-dir <dir>                            Inspect Multi-Agent Producer DAG Task Board status
+  council        --run-dir <dir> [--config <path>]          Run Multi-Model Critic Council discussants
+  council-decide --run-dir <dir> --deputy-json <p> --chair-json <p>
+  meta-council   --runs <d1,d2,...> [--out-dir <dir>]
 `);
     return;
   }
 
   if (command === 'probe') {
-    await runProbe(configPath);
+    await runProbe(configPath, flags);
     return;
   }
 
@@ -152,6 +206,7 @@ Commands:
     console.log(JSON.stringify({
       runId: manifest.runId,
       completedStages: manifest.completedStages,
+      taskBoardPath: manifest.taskBoardPath,
       episodes: manifest.episodes,
       showBible: manifest.showBible ? `${manifest.showBible.directorStyleName} / ${manifest.showBible.visualStyle}` : null,
       clips: manifest.clips.length,
@@ -160,8 +215,33 @@ Commands:
     return;
   }
 
+  if (command === 'tasks') {
+    const runDir = typeof flags['run-dir'] === 'string' ? flags['run-dir'] : '';
+    if (!runDir) throw new Error('--run-dir is required for tasks');
+    const boardPath = path.join(path.resolve(runDir), 'task_board.json');
+    if (!fs.existsSync(boardPath)) throw new Error(`No task_board.json found in ${runDir}`);
+    const board = JSON.parse(fs.readFileSync(boardPath, 'utf8')) as ProducerTaskBoard;
+    console.log(JSON.stringify({
+      runId: board.runId,
+      updatedAt: board.updatedAt,
+      totalTasks: board.tasks.length,
+      completed: board.tasks.filter((t) => t.status === 'completed' || t.status === 'skipped').length,
+      failed: board.tasks.filter((t) => t.status === 'failed').length,
+      running: board.tasks.filter((t) => t.status === 'running').length,
+      tasks: board.tasks.map((t) => ({
+        taskId: t.taskId,
+        agent: t.assignedAgent,
+        status: t.status,
+        durationMs: t.durationMs,
+        summary: t.outputSummary || t.error,
+      })),
+    }, null, 2));
+    return;
+  }
+
   if (command === 'run' || command === 'resume') {
     const config = loadPipelineConfig(configPath);
+    applyScriptFlags(config, flags);
     if (typeof flags['run-dir'] === 'string') config.runDir = path.resolve(flags['run-dir']);
     if (typeof flags['run-id'] === 'string') config.runId = flags['run-id'];
     if (typeof flags.book === 'string') config.scriptSource.bookId = flags.book;
@@ -171,6 +251,62 @@ Commands:
         .split(',')
         .map((n) => Number(n.trim()))
         .filter((n) => Number.isFinite(n) && n > 0);
+    }
+    if (typeof flags['video-mode'] === 'string' && (VALID_VIDEO_MODES as readonly string[]).includes(flags['video-mode'])) {
+      config.clusterH3.mode = flags['video-mode'] as ClusterH3BackendMode;
+    }
+    if (typeof flags['tail-mode'] === 'string' && (flags['tail-mode'] === 'last' || flags['tail-mode'] === 'ai-assisted')) {
+      config.generation.tailSelectionMode = flags['tail-mode'];
+    }
+    if (typeof flags.bgm === 'string' && flags.bgm.trim()) {
+      config.generation.bgmPath = path.resolve(flags.bgm.trim());
+    }
+    if (typeof flags['bgm-volume'] === 'string') {
+      const vol = Number(flags['bgm-volume']);
+      if (Number.isFinite(vol) && vol >= 0 && vol <= 0.5) config.generation.bgmVolume = vol;
+    }
+    if (typeof flags['inherit-from'] === 'string' && flags['inherit-from'].trim()) {
+      config.inheritFromRunDir = path.resolve(flags['inherit-from'].trim());
+    }
+    if (flags['replan-bible'] === true) {
+      config.replanShowBible = true;
+    }
+    if (typeof flags['cast-dir'] === 'string' && flags['cast-dir'].trim()) {
+      config.precastAssets = {
+        ...(config.precastAssets || {}),
+        castDir: path.resolve(flags['cast-dir'].trim()),
+      };
+    }
+    if (flags['enable-tts'] === true && config.ttsPool) {
+      config.ttsPool.enabled = true;
+    }
+    if (flags['no-loudnorm'] === true) {
+      config.generation.normalizeLoudness = false;
+    }
+    if (flags['burn-subtitles'] === true) {
+      config.generation.burnSubtitles = true;
+    }
+    if (flags['no-title-badge'] === true) {
+      config.generation.burnEpisodeTitleBadge = false;
+    }
+    if (flags['no-dynamic-duration'] === true) {
+      config.generation.dynamicClipDuration = false;
+    }
+    if (typeof flags['bgm-dir'] === 'string' && flags['bgm-dir'].trim()) {
+      config.generation.bgmDir = path.resolve(flags['bgm-dir'].trim());
+    }
+    if (flags.stingers === true) {
+      config.generation.enableDramaticStingers = true;
+    }
+    if (flags['post-dub-tts'] === true) {
+      config.generation.postDubWithTts = true;
+      if (config.ttsPool) config.ttsPool.enabled = true;
+    }
+    if (typeof flags['rerun-segments'] === 'string') {
+      config.generation.rerunSegments = flags['rerun-segments']
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
     }
     if (flags['smoke-single-segment'] === true) {
       config.generation.smokeSingleSegment = true;
@@ -194,6 +330,32 @@ Commands:
       stopAfter,
     });
     console.log('\nPipeline completed. Deliverables:', JSON.stringify(manifest.deliverables || {}, null, 2));
+    return;
+  }
+
+  if (command === 'retake') {
+    const config = loadPipelineConfig(configPath);
+    if (typeof flags['run-dir'] === 'string') config.runDir = path.resolve(flags['run-dir']);
+    if (typeof flags['video-mode'] === 'string' && (VALID_VIDEO_MODES as readonly string[]).includes(flags['video-mode'])) {
+      config.clusterH3.mode = flags['video-mode'] as ClusterH3BackendMode;
+    }
+    const maxPerEpisode = typeof flags['max-per-episode'] === 'string' ? Math.max(1, Number(flags['max-per-episode']) || 3) : 3;
+    const includeP2 = flags['include-p2'] === true;
+    const dryRun = flags['dry-run'] === true;
+    const { retakePlan, manifest } = await runSurgicalRetake({
+      config,
+      maxPerEpisode,
+      includeP2,
+      dryRun,
+    });
+    console.log(JSON.stringify({
+      runId: manifest.runId,
+      round: retakePlan.round,
+      dryRun,
+      selectedSegmentKeys: retakePlan.selectedSegmentKeys,
+      skippedCandidates: retakePlan.skippedCandidates,
+      deliverables: manifest.deliverables,
+    }, null, 2));
     return;
   }
 

@@ -1,78 +1,32 @@
-# 莲华视频导演台
+# 莲华端到端 AI 短剧总制片引擎 (Headless Multi-Agent Edition · v5.5.3)
 
-<img src="public/icon.png" alt="莲华视频导演台图标" width="88" align="right" />
+纯无头（Headless）多智能体端到端 AI 短剧导演与制片引擎。输入任意剧本（`.txt` / `.md` / `.json`）或小说正文，由总制片 DAG 状态机自动编排 **8 大专职智能体**，免 ComfyUI 直出五官/服装/道具/嗓音/机位全链路一致、快切节奏紧凑、带分幕情绪配乐与竖屏商业字幕包装、响度达 `-16 LUFS` 投放标准的短剧成片，并支持**审片议会驱动的闭环单镜精确补拍（Surgical Retake）**。
 
-从小说与剧情出发，整理人物、场景、连续分镜和视频提示词的工作台，提供 Windows 便携版和 Android 手机 APK。
+## v5.5.3 核心新增与闭环能力
 
-当前版本：**5.5.0** · 2026-11-30 · Windows x64 / Android
+1. **总制片闭环精确补拍 (`retakePlanner.ts` + `npm run retake`)**：自动读取多模型评审纪要（`council_minutes.json` / `discussants_bundle.json`）与确定性遥测审计（无声片段、画幅违规、中文/JSON 泄漏、节拍过载），按优先级开具单集封顶 3 段的补拍处方（自动升级 `keyframe` 首帧像素锁、旋转随机种子 `+107*round`、注入居中构图与减拍约束），零盲目重抽循环完成定向重制与重拼成片。
+2. **全模式（3 字段 `i2va` + 6 字段 `ref2va`）角色声纹锚定与可选后置 TTS 精配**：打通 3 字段 `integrated_multimodal_description` 的 `<Audio 1..3>` 说话人音色绑定，并新增 `--post-dub-tts` 按 H3 精确发声窗口叠加多角色独立 TTS 干声轨，彻底消除跨镜头变声。
+3. **动态短剧镜头网格 + 精剪出点 (`editorialTrimOutSec`) + J-Cut 声音叠化**：按台词与动作密度自动在 H3 原生网格（`5.17s` / `5.88s` / `6.58s` / `7.29s` / `8.0s`）动态选档，非尾帧串联段在戏剧高潮点利落切出，并在同场快切交界自动施加 J-Cut 声音微叠化消除停顿感。
+4. **核心道具参考图绑定 + 同场 `A → B → A` 正反打机位记忆库 (`Camera Setup Registry`)**：Stage 2 生成的核心道具卡自动接入 Stage 5/6 参考图槽；同场对话来回切正反打时自动匹配角色前序同机位首帧作为 `continuityAssetId`，锁死机位高度与背景透视。
+5. **分幕情绪 BGM / 重音音效 + 商业竖屏双行字幕 (`.ass`) 与剧名集数角标**：支持 `--bgm-dir` 按 `hook` / `development` / `climax` / `cliffhanger` / `flashback` 自动分段铺设情绪配乐与 `--stingers` 悬念低频重音；自动生成每行 `≤13` 字智能断句居中 `.ass` 商业竖屏字幕及片头安全区淡入淡出剧名集数角标。
+6. **全阶段场景级并行加速 + 跨集动态世界状态交接 (`WorldState`)**：Stage 1 多集并行提取、Stage 3 多集并行语义拆段、Stage 4 按 `sceneCutGroupId` 场景组并发撰写 H3 提示词；每集结束自动导出 `episode_exit_world_state.json`，跨集或 `--inherit-from` 续拍无缝承接结尾服装、所在地点与持有道具。
 
-## 下载与使用
+## 快速开始
 
-### [⬇ 下载 Windows EXE / Android APK](https://github.com/zhouyuanfeng102-design/lianhua-video-director/releases/latest)
+```bash
+npm install
+npm test
 
-[最新版本下载页](https://github.com/zhouyuanfeng102-design/lianhua-video-director/releases/latest) · [本版更新说明](docs/releases/发布说明-5.5.0.md) · [安卓安装说明](docs/android-install.md) · [反馈问题](https://github.com/zhouyuanfeng102-design/lianhua-video-director/issues)
+export WEBAIPROXY_API_KEY="your-llm-image-tts-key"
+export MINIMAX_API_KEY="your-minimax-h3-key"
 
-1. 电脑下载 [Windows 便携版 EXE](https://github.com/zhouyuanfeng102-design/lianhua-video-director/releases/download/v5.5.0/lianhua-video-director-5.5.0-windows-x64-portable.exe)，放在可写入的文件夹里双击运行；安卓手机下载 [Android APK](https://github.com/zhouyuanfeng102-design/lianhua-video-director/releases/download/v5.5.0/lianhua-video-director-5.5.0-android.apk) 后安装。普通使用者无需安装开发环境。
-2. 在“API 设置”配置需要使用的文本、图片或视频服务。
-3. 导入 TXT / Markdown 分章原文或手动新建章节，选择章节后解析剧情，再进入导演台生成、编辑和导出提示词。导入不会自动调用 API 批量解析全书。
+# 1) 一键从剧本或小说端到端生成商业短剧成片（含声纹锁定、分幕配乐、重音卡点与竖屏商业字幕+剧名角标烧录）
+npm run run --   --script ./pipeline-runs/sample-short-drama.md   --video-mode minimax_api   --enable-tts   --bgm-dir ./my_mood_bgms   --stingers   --burn-subtitles   --run-dir ./pipeline-runs/ep01_02
 
-下载页里的 Source code 和恢复源码 ZIP 用于开发。第三方 AI 服务的账号和费用由使用者自行配置。手机按屏幕宽度使用紧凑顶栏、底部导航和单列页面，常用设置与长文本可纵向展开。
+# 2) 运行多模型评审会 + 总制片闭环精确补拍（自动识别 P0/P1 缺陷分镜，升级像素锁并重拼成片）
+npm run council -- --run-dir ./pipeline-runs/ep01_02
+npm run retake -- --run-dir ./pipeline-runs/ep01_02 --max-per-episode 3
 
-更新前请先保存项目并退出旧版，保留 EXE 旁的“莲华视频导演台数据”文件夹。 自 1.5.2 起项目与素材分文件保存，移动或备份时请保留整个数据文件夹；不要单独把新存档索引交给旧版打开。详见[保存与恢复说明](docs/releases/发布说明-1.5.2.md)。
-
-安卓更新直接覆盖安装同签名新版 APK，保留应用数据；卸载或清除数据前先导出带素材的 `.lhvd` 项目包。电脑和手机通过项目包互相转移，API 密钥在各设备重新配置。本版软件包、签名和检查范围见 [5.5.0 能力与验证记录](docs/releases/能力与验证记录-5.5.0.md)，Android 真机安装与覆盖升级尚未验证。
-
-## 使用与引用说明
-
-本项目由作者独立开发和维护，包含程序代码、界面设计、提示词规则、文档及其他原创内容，请尊重作者的劳动成果。
-
-如需转载、引用、二次开发、整合到其他项目，或将本项目及其内容公开发布、用于商业用途，请先征得作者同意。使用时请保留项目名称、作者信息和原项目地址，不要删除、隐藏或替换原有署名，也不要将本项目或修改后的版本作为自己的原创成果发布。
-
-作者联系方式：QQ 815408198
-
-完整来源声明见 [NOTICE.md](NOTICE.md)。
-
-## 能做什么
-
-- **章节与资料整理**：在一个项目中完整导入 TXT / Markdown 分章原文，手动新建、重命名、排序和归档章节；人物、场景、道具与参考图在项目内共享。
-- **连续分镜规划**：支持单段制作与长剧情拆段，编辑镜头、时长、运镜及连续性。
-- **提示词生成**：生成中英文视频提示词，单独重试、修改并保存历史版本。
-- **参考图风格分析**：在导演与视觉上传单张参考图，结合自定义要求使用视觉 API 填写风格；无图沿用文本分析，参考图随章节保存。
-- **漫画生成剧情**：在剧情解析的图生视频中选择漫画生视频，上传多页 PNG/JPG 或条漫，设置页序、阅读方向与对白语言；一次识别生成可编辑剧情，采用后进入现有分镜流程。原页保留为剧情证据，单格可裁图入库供视频参考。
-- **图像与视频任务**：配置对应服务后提交任务，管理参考图、首尾帧、批量任务与结果，查看图片任务实际使用的生图规则与分类预设。
-- **RunningHub 云端图片**：图片 API 可独立保存云端应用，导入 cURL、请求 JSON 或完整 API 说明，绑定提示词、尺寸和参考图片槽；查询生成状态并保存图片到资产库。
-- **自定义生图+反推图片提示词**：输入要求生成图片，或复用上传/资产库参考图，通过视觉 API 反推可复制的提示词与人物、物品、场景、风格详情。反推同步显示在聊天和资料任务，支持后台执行、停止、重试及项目保存恢复；原有生图支持原文直发或规则转换，结果自动入库。
-- **自定义生视频**：在视频导演台的第三个模式页签自己选图、填写原文提示词，选择视频 API、RunningHub 云端、已适配网页或 ComfyUI 工作流；草稿独立保存，结果全部入库。
-- **项目与资产管理**：管理图片、视频和音频，保存项目包、备份资料并导出提示词。
-
-## 最新更新 · v5.5.0
-
-- MiniMax H3 生成越肩镜头时，前景肩背归属于现有站位中的同一人物，摄影机留在该人物肩后。
-- 普通分镜与 H3 提示词共用对白、动作和音效安排，临时出镜人物各自保留可辨认的外貌。
-- 可为选中分镜生成独立风景空镜。分段衔接修复只采用开场镜头的修改。
-
-[查看本版完整说明](docs/releases/发布说明-5.5.0.md) · [历史版本归档](docs/releases/README.md)
-
-## 从源码运行
-
-项目使用 Electron、React、TypeScript 和 Vite。在源码目录执行：
-
-```powershell
-npm ci
-npm run desktop:dev
+# 3) 跨批次续拍第 3-4 集（自动继承 ShowBible、锁脸换装卡、声纹以及第 2 集结尾动态 WorldState）
+npm run run --   --script ./ep03_04.md   --inherit-from ./pipeline-runs/ep01_02   --video-mode minimax_api   --enable-tts   --burn-subtitles   --run-dir ./pipeline-runs/ep03_04
 ```
-
-构建前端使用 `npm run build`。本地视频处理和 Windows 打包还需按[媒体工具说明](build/media-tools/README.md)准备 FFmpeg / FFprobe。
-
-## 文档与项目结构
-
-| 入口 | 内容 |
-| --- | --- |
-| [完整使用与开发说明](docs/project-guide.md) | 详细工作流程、配置说明与开发记录 |
-| [历史版本说明](docs/releases/README.md) | 按版本归档的更新记录 |
-| [GitHub 发布指南](docs/github-publishing.md) | 源码上传与软件下载发布流程 |
-| [版本规则](AGENTS.md) | 项目版本递增与历史文件保护规则 |
-| `src/`、`electron/` | 前端界面与桌面程序源码 |
-| `scripts/` | 测试、验证和交付脚本 |
-
-分享软件下载，请使用：[最新版本下载页](https://github.com/zhouyuanfeng102-design/lianhua-video-director/releases/latest)。

@@ -1,12 +1,20 @@
 {
-  "runId": "short-drama-2ep-vertical",
-  "runDir": "./pipeline-runs/short-drama-2ep-vertical",
+  "runId": "short-drama-e2e-demo",
+  "runDir": "./pipeline-runs/short-drama-e2e-demo",
   "scriptSource": {
     "mode": "local_file",
-    "localPath": "./pipeline-runs/input-episodes.json",
-    "bookId": "prj_c10cd770c277",
-    "artifactId": "art_d18f983a1323",
-    "episodes": [4, 5]
+    "localPath": "./pipeline-runs/sample-short-drama.md",
+    "autoAdaptProse": "auto",
+    "bookId": "contract_counterattack",
+    "bookTitle": "契约反击",
+    "episodes": []
+  },
+  "precastAssets": {
+    "castDir": "",
+    "characterImages": {},
+    "characterVoices": {},
+    "locationImages": {},
+    "propImages": {}
   },
   "textPool": {
     "director": {
@@ -53,52 +61,60 @@
     "comfyuiPromptPath": "/prompt",
     "comfyuiWorkflows": [],
     "activeComfyuiWorkflowId": null,
-    "maxConcurrency": 2
+    "maxConcurrency": 3
+  },
+  "ttsPool": {
+    "enabled": false,
+    "baseUrl": "https://webaiproxy.top/v1",
+    "apiKey": "${WEBAIPROXY_API_KEY}",
+    "model": "gpt-4o-mini-tts",
+    "speed": 1.0
   },
   "clusterH3": {
-    "mode": "local_cli",
-    "preferredTaskMode": "keyframe",
+    "mode": "minimax_api",
+    "preferredTaskMode": "auto",
     "maxReferenceImages": 4,
     "defaultDurationSec": 8,
     "aspectRatio": "9:16",
-    "megapixels": 1.0,
+    "megapixels": 0.8,
     "promptLanguage": "en",
-    "maxConcurrency": 1,
-    "localCli": {
-      "repoDir": "/home/zitong/Minimax-H3-Turbo",
-      "venvPython": "/home/zitong/venvs/h3/bin/python",
-      "inferenceScript": "/home/zitong/lianhua-e2e/scripts/cluster/inference_minimax_h3_adaptive.py",
-      "hfHubCache": "/mnt/hf-cache/hub",
-      "ref2vaLoraPath": "/home/zitong/videogen_dl/ref2v_turbo_4step_v0.1_bf16.safetensors",
-      "ref2vaSteps": 4,
-      "baseLoraPath": "/home/zitong/videogen_dl/minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors",
-      "baseSteps": 8,
-      "baseVideoShift": 6,
-      "baseAudioShift": 3,
-      "gpuIds": [0],
-      "memoryLeaseScript": "/home/zitong/videogen_dl/MemoryConstructRun-wholelease.sh",
-      "checkRef2vaScript": "/home/zitong/videogen_dl/overnight/check_ref2va_ready.py",
-      "seedBase": 42,
-      "referenceResizeMode": "match",
-      "memoryReserveMargin": "58GB",
-      "upscale1080p": {
-        "enabled": true,
-        "scriptPath": "/home/zitong/lianhua-e2e/scripts/cluster/upscale_video_1080p.py",
-        "modelPath": "/home/zitong/videogen_dl/realesr-general-x4v3.pth",
-        "denoiseStrength": 0.3,
-        "batchSize": 4,
-        "crf": 16
-      }
+    "maxConcurrency": 2,
+    "httpGateway": {
+      "baseUrl": "https://api.minimax.io",
+      "apiKey": "${MINIMAX_API_KEY}",
+      "model": "MiniMax-H3",
+      "resolution": "768P",
+      "pollIntervalMs": 4000
+    },
+    "runningHub": {
+      "baseUrl": "https://www.runninghub.ai",
+      "apiKey": "${RUNNINGHUB_API_KEY}",
+      "appId": "",
+      "requestTemplate": "{\n  \"nodeInfoList\": [],\n  \"instanceType\": \"default\",\n  \"usePersonalQueue\": false\n}",
+      "pollIntervalMs": 4000
     }
   },
   "generation": {
     "aspectRatio": "9:16",
-    "resolution": "1080P",
+    "resolution": "768P",
     "segmentDurationSec": 8,
-    "targetTotalDurationSec": 120,
     "audioMode": "stereo",
     "tailSelectionMode": "last",
     "crossSceneTransitionSec": 0,
-    "smokeSingleSegment": false
+    "bgmVolume": 0.14,
+    "fadeInSec": 0.25,
+    "fadeOutSec": 0.4,
+    "normalizeLoudness": true,
+    "exportSubtitles": true,
+    "burnSubtitles": false,
+    "smokeSingleSegment": false,
+    "dynamicClipDuration": true,
+    "enableJCutOverlap": true,
+    "bgmDir": "",
+    "bgmMoodMap": {},
+    "enableDramaticStingers": false,
+    "burnEpisodeTitleBadge": true,
+    "subtitleMaxCharsPerLine": 13,
+    "postDubWithTts": false
   }
 }

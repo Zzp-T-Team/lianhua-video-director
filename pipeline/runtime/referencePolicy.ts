@@ -10,7 +10,7 @@ export interface SelectedReferenceEntry {
 
 /**
  * Strip painterly / diffused-fog descriptors when driving live-action or crisp
- * digital short-drama prompts on MiniMax H3 4-step Turbo (which smears fog/oil textures).
+ * digital short-drama prompts on MiniMax H3 Turbo.
  */
 export const sanitizeVisualStyleForVideo = (text: string): string =>
   text
@@ -24,7 +24,7 @@ export const sanitizeVisualStyleForVideo = (text: string): string =>
 
 /**
  * Scope project characters strictly to those relevant to the current segment
- * so absent leads (e.g. an offscreen king) never leak into another guard's actions.
+ * so absent leads never leak into another actor's actions.
  */
 export const selectSegmentCharacters = (input: {
   characters: readonly Character[];
@@ -36,7 +36,7 @@ export const selectSegmentCharacters = (input: {
   };
   segmentStory?: string;
 }): Character[] => {
-  const { characters, spec, refAssets, semanticSource, segmentStory = '' } = input;
+  const { characters, spec, refAssets, semanticSource } = input;
   const focusNames = new Set(spec.focusCharacterNames.map((n) => n.trim()).filter(Boolean));
   const refCharIds = new Set(refAssets.map((a) => a.sourceEntityId).filter((id): id is string => Boolean(id)));
   const semCharIds = new Set<string>();
@@ -59,13 +59,57 @@ export const selectSegmentCharacters = (input: {
     return names.some((n) => focusNames.has(n) || semNames.has(n));
   });
 
-  if (matched.length) return matched;
-  return [];
+  return matched.length ? matched : [];
 };
 
 /**
- * Resolve costume-specific outfit text and character reference asset for a segment.
- * Always keeps sourceEntityId pointing at the underlying Character so H3 identity binding stays unbroken.
+ * Enforce `<Subject N> ⊆ bound reference cards (+ tail-carried leads, <= 3)` in Ref2VA mode
+ * so unreferenced background extras never occupy `<Subject>` definitions and shift `<Picture>` indices.
+ */
+export const filterCharactersToBoundReferences = (input: {
+  scopedCharacters: readonly Character[];
+  spec: SegmentDirectionSpec;
+  boundAssets: readonly ReferenceAsset[];
+}): Character[] => {
+  const { scopedCharacters, spec, boundAssets } = input;
+  if (!scopedCharacters.length) return [];
+  if (spec.taskMode === 'keyframe') {
+    return scopedCharacters.slice(0, 3);
+  }
+  const boundEntityIds = new Set(
+    boundAssets
+      .filter((a) => a.role === 'character' && a.sourceEntityId)
+      .map((a) => a.sourceEntityId!),
+  );
+  const focusSet = new Set(spec.focusCharacterNames.map((n) => n.trim()).filter(Boolean));
+  const strictlyBound = scopedCharacters.filter((c) => boundEntityIds.has(c.id));
+
+  if (spec.chainFromPreviousTail) {
+    const tailCarried = scopedCharacters.filter((c) => {
+      if (boundEntityIds.has(c.id)) return false;
+      const names = [c.name, c.baseName || '', ...(c.aliases || [])].map((n) => n.trim());
+      return names.some((n) => focusSet.has(n));
+    });
+    const combined = [...strictlyBound, ...tailCarried];
+    return (combined.length > 0 ? combined : scopedCharacters.slice(0, 2)).slice(0, 3);
+  }
+
+  return (strictlyBound.length > 0 ? strictlyBound : scopedCharacters.slice(0, 2)).slice(0, 3);
+};
+
+/**
+ * Lock character dossier to static visual `core_dna` (face, hair parting, build, active outfit)
+ * by clearing dynamic `motionHabits` and `negativeContinuity` before Stage 4 prompt rendering.
+ */
+export const lockStaticCharacterCoreDna = (character: Character, activeOutfit: string): Character => ({
+  ...character,
+  outfit: activeOutfit,
+  motionHabits: '',
+  negativeContinuity: '',
+});
+
+/**
+ * Resolve costume-specific outfit text for a segment.
  */
 export const resolveCharacterCostumeForSegment = (input: {
   project: Project;
@@ -95,7 +139,6 @@ export const resolveCharacterCostumeForSegment = (input: {
 
 /**
  * Select the sharpest character reference asset for video Ref2VA or image keyframes.
- * Prioritizes: exact costumeState tag -> crisp single-figure portrait/full-body -> five-view sheet.
  */
 export const selectCharacterReferenceAsset = (input: {
   project: Project;
@@ -125,10 +168,23 @@ export const selectCharacterReferenceAsset = (input: {
 };
 
 /**
- * Determine whether the segment needs the empty scene/location plate fed to H3.
- * Scene openings need it to establish spatial architecture; tight/close-up tail-chained
- * continuations already inherit room pixels & lighting from <Picture 1> (previous tail frame).
+ * Deterministically match named project Props mentioned in segment text or semantic events.
  */
+export const detectSegmentPropNames = (
+  props: ReadonlyArray<{ name: string; aliases?: string[] }>,
+  text: string,
+): string[] => {
+  if (!props.length || !text.trim()) return [];
+  const hits: string[] = [];
+  for (const p of props) {
+    const tokens = [p.name, ...(p.aliases || [])].map((t) => t.trim()).filter((t) => t.length >= 2);
+    if (tokens.some((tok) => text.includes(tok))) {
+      hits.push(p.name);
+    }
+  }
+  return hits.slice(0, 2);
+};
+
 export const shouldIncludeLocationPlate = (spec: SegmentDirectionSpec): boolean => {
   if (!spec.focusLocationName) return false;
   if (spec.isSceneOpening || !spec.chainFromPreviousTail) return true;
@@ -137,7 +193,6 @@ export const shouldIncludeLocationPlate = (spec: SegmentDirectionSpec): boolean 
 
 /**
  * Build the ordered list of reference assets fed to MiniMax H3 for one segment.
- * Shared deterministically between Stage 4 (prompt authoring) and Stage 6 (video inference).
  */
 export const resolveSegmentRuntimeReferenceEntries = (input: {
   project: Project;
@@ -163,7 +218,6 @@ export const resolveSegmentRuntimeReferenceEntries = (input: {
     return true;
   };
 
-  // Slot 1 (<Picture 1>): Real tail frame (when chaining inside a scene) or opening first-frame
   if (spec.chainFromPreviousTail && previousTailAsset) {
     if (pushUnique(previousTailAsset, 'first-frame')) {
       previousTailIndex = 0;
@@ -177,7 +231,6 @@ export const resolveSegmentRuntimeReferenceEntries = (input: {
     return { entries, previousTailIndex };
   }
 
-  // Pre-resolve optional Scene Plate so scene openings never drop location framing when 3+ chars appear.
   let locAsset: ReferenceAsset | undefined;
   if (shouldIncludeLocationPlate(spec) && spec.focusLocationName) {
     const loc = project.locations.find((l) => l.name === spec.focusLocationName);
@@ -187,10 +240,27 @@ export const resolveSegmentRuntimeReferenceEntries = (input: {
         .find((a): a is ReferenceAsset => Boolean(a && !a.missing));
     }
   }
-  const reserveSceneSlot = Boolean(locAsset && entries.length + 1 <= maxRefs);
-  const charCap = reserveSceneSlot ? Math.max(entries.length, maxRefs - 1) : maxRefs;
+  // Pre-resolve optional Core Prop Card (from Stage 2 project.props) when featured in this segment
+  let propAsset: ReferenceAsset | undefined;
+  for (const propName of spec.focusPropNames || []) {
+    const prop = project.props?.find(
+      (p) => p.name === propName || (p.aliases || []).includes(propName),
+    );
+    if (!prop) continue;
+    const found = prop.assetIds
+      .map((id) => project.assets.find((a) => a.id === id))
+      .find((a): a is ReferenceAsset => Boolean(a && !a.missing));
+    if (found) {
+      propAsset = found;
+      break;
+    }
+  }
 
-  // Slots 2..N-1: Focus character reference cards + active on-screen speaker/actor fallbacks
+  const reserveSceneSlot = Boolean(locAsset && entries.length + 1 <= maxRefs);
+  const reservePropSlot = Boolean(propAsset && entries.length + (reserveSceneSlot ? 2 : 1) <= maxRefs);
+  const reservedTailSlots = (reserveSceneSlot ? 1 : 0) + (reservePropSlot ? 1 : 0);
+  const charCap = reservedTailSlots > 0 ? Math.max(entries.length, maxRefs - reservedTailSlots) : maxRefs;
+
   const orderedCharNames = [
     ...spec.focusCharacterNames,
     ...extraCharacterNames.filter((n) => !spec.focusCharacterNames.includes(n)),
@@ -210,7 +280,9 @@ export const resolveSegmentRuntimeReferenceEntries = (input: {
     pushUnique(best, 'character', charCap);
   }
 
-  // Reserved Scene Slot: attached cleanly after active cast
+  if (propAsset) {
+    pushUnique(propAsset, 'prop');
+  }
   if (locAsset) {
     pushUnique(locAsset, 'scene');
   }

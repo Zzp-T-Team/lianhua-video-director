@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { runningHubVideoResults } from '../../src/videoGenerationApi';
 import type { ReferenceAsset } from '../../src/types';
 import type { ClusterH3Config } from '../types';
 import type { NodeLinuxVideoDesktopHandle } from '../runtime/nodeVideoDesktop';
@@ -20,6 +21,12 @@ export interface ClusterH3ClipRequest {
   referenceImages: Array<{
     assetId: string;
     role: 'first-frame' | 'last-frame' | 'character' | 'scene' | 'prop' | 'general';
+    absolutePath: string;
+  }>;
+  /** Optional ordered voice/audio reference files matching <Audio 1..3> in MiniMax H3. */
+  referenceAudios?: Array<{
+    assetId: string;
+    slotIndex: number;
     absolutePath: string;
   }>;
   gpuId?: number;
@@ -79,9 +86,48 @@ const spawnAsync = (
 export const snapDurationToH3Grid = (durationSec: number): number => {
   const rawFrames = Math.max(5, Math.round(durationSec * 24));
   const alignedFrames = rawFrames + ((5 - (rawFrames % 17)) % 17);
-  // MiniMax H3 minimum practical clip is 124 frames (~5.1667s)
   const finalFrames = Math.max(124, alignedFrames);
   return Number((finalFrames / 24).toFixed(6));
+};
+
+export const bindRunningHubAppTemplate = (
+  templateText: string,
+  vars: Record<string, unknown>,
+  occupiedImageSlots: ReadonlySet<number>,
+  occupiedAudioSlots: ReadonlySet<number> = new Set(),
+): Record<string, unknown> => {
+  const expand = (val: unknown): unknown => {
+    if (Array.isArray(val)) return val.map(expand);
+    if (val && typeof val === 'object') {
+      return Object.fromEntries(Object.entries(val as Record<string, unknown>).map(([k, v]) => [k, expand(v)]));
+    }
+    if (typeof val !== 'string') return val;
+    const exact = val.match(/^\{\{(\w+)\}\}$/u)?.[1];
+    if (exact && Object.prototype.hasOwnProperty.call(vars, exact)) return vars[exact];
+    return val.replace(/\{\{(\w+)\}\}/gu, (whole, key: string) => {
+      const replacement = vars[key];
+      return replacement === undefined ? whole : typeof replacement === 'string' ? replacement : JSON.stringify(replacement);
+    });
+  };
+  const raw = JSON.parse(templateText) as Record<string, unknown>;
+  if (Array.isArray(raw.nodeInfoList)) {
+    raw.nodeInfoList = raw.nodeInfoList.map((node) => {
+      if (!node || typeof node !== 'object' || Array.isArray(node)) return node;
+      const rec = node as Record<string, unknown>;
+      if (typeof rec.fieldValue === 'string') {
+        const imgSlot = rec.fieldValue.match(/^\{\{image_([1-9]\d*)\}\}$/u);
+        if (imgSlot && !occupiedImageSlots.has(Number(imgSlot[1]) - 1)) {
+          return { ...rec, fieldValue: '' };
+        }
+        const audSlot = rec.fieldValue.match(/^\{\{audio_([1-9]\d*)\}\}$/u);
+        if (audSlot && !occupiedAudioSlots.has(Number(audSlot[1]) - 1)) {
+          return { ...rec, fieldValue: '' };
+        }
+      }
+      return rec;
+    });
+  }
+  return expand(raw) as Record<string, unknown>;
 };
 
 export class ClusterH3Adapter {
@@ -108,10 +154,14 @@ export class ClusterH3Adapter {
         result = await this.runMockClip(request, started);
       } else if (this.config.mode === 'local_cli') {
         result = await this.runLocalCliClip(request, started);
-      } else if (this.config.mode === 'http_gateway') {
+      } else if (this.config.mode === 'http_gateway' || this.config.mode === 'minimax_api') {
         result = await this.runHttpGatewayClip(request, started);
+      } else if (this.config.mode === 'runninghub_api') {
+        result = await this.runRunningHubCloudClip(request, started);
       } else {
-        throw new Error(`Cluster H3 mode '${this.config.mode}' requires ComfyUI workflow runner; configure local_cli or http_gateway`);
+        throw new Error(
+          `Cluster H3 mode '${this.config.mode}' requires ComfyUI workflow runner; use minimax_api, runninghub_api, http_gateway, or local_cli for ComfyUI-free generation`,
+        );
       }
 
       this.store.appendUsage({
@@ -129,6 +179,7 @@ export class ClusterH3Adapter {
           hasAudio: result.hasAudio,
           gpuId: result.gpuId,
           refs: request.referenceImages.length,
+          audios: request.referenceAudios?.length || 0,
         },
       });
       return result;
@@ -239,10 +290,16 @@ export class ClusterH3Adapter {
     if (isRef2va) {
       example = {
         task: 'ref2va',
-        references: request.referenceImages.map((img) => ({
-          type: 'image',
-          path: img.absolutePath,
-        })),
+        references: [
+          ...request.referenceImages.map((img) => ({
+            type: 'image',
+            path: img.absolutePath,
+          })),
+          ...(request.referenceAudios || []).map((aud) => ({
+            type: 'audio',
+            path: aud.absolutePath,
+          })),
+        ],
         prompt: request.prompt,
         duration,
         aspect_ratio: request.aspectRatio,
@@ -300,7 +357,7 @@ export class ClusterH3Adapter {
       if (cli.baseAudioShift !== undefined) pyArgs.push('--audio-shift', String(cli.baseAudioShift));
     }
 
-    const gpuId = request.gpuId ?? cli.gpuIds[0] ?? 1;
+    const gpuId = request.gpuId ?? cli.gpuIds[0] ?? 0;
     let command = cli.venvPython;
     let args = pyArgs;
     if (cli.memoryLeaseScript && fs.existsSync(cli.memoryLeaseScript)) {
@@ -322,46 +379,13 @@ export class ClusterH3Adapter {
     if (!mp4s.length) {
       throw new Error(`MiniMax H3 CLI succeeded but produced no MP4 in ${outDir}`);
     }
-    let finalMp4Path = path.join(outDir, mp4s[0]);
-    if (cli.upscale1080p?.enabled) {
-      const srScript = cli.upscale1080p.scriptPath || path.resolve(process.cwd(), 'scripts/cluster/upscale_video_1080p.py');
-      const upscaledPath = path.join(outDir, `${request.clipKey}_1080p.mp4`);
-      const [targetW, targetH] = request.aspectRatio === '16:9' ? [1920, 1080] : [1080, 1920];
-      const srArgs = [
-        srScript,
-        '--input',
-        finalMp4Path,
-        '--output',
-        upscaledPath,
-        '--model-path',
-        cli.upscale1080p.modelPath,
-        '--target-width',
-        String(targetW),
-        '--target-height',
-        String(targetH),
-        '--denoise-strength',
-        String(cli.upscale1080p.denoiseStrength ?? 0.3),
-        '--batch-size',
-        String(cli.upscale1080p.batchSize ?? 4),
-        '--crf',
-        String(cli.upscale1080p.crf ?? 16),
-        ...(process.env.LIANHUA_FFMPEG_PATH ? ['--ffmpeg', process.env.LIANHUA_FFMPEG_PATH] : []),
-        ...(process.env.LIANHUA_FFPROBE_PATH ? ['--ffprobe', process.env.LIANHUA_FFPROBE_PATH] : []),
-      ];
-      const srEnv: NodeJS.ProcessEnv = { ...env, CUDA_VISIBLE_DEVICES: String(gpuId) };
-      const srRes = await spawnAsync(cli.venvPython, srArgs, { cwd: cli.repoDir, env: srEnv, logFile });
-      if (srRes.code !== 0 || !fs.existsSync(upscaledPath)) {
-        throw new Error(`1080p super-resolution failed for ${request.clipKey} (exit ${srRes.code}): ${srRes.stderr}`);
-      }
-      finalMp4Path = upscaledPath;
-    }
-    return this.ingestGeneratedVideoFile(finalMp4Path, { ...request, gpuId }, started);
+    return this.ingestGeneratedVideoFile(path.join(outDir, mp4s[0]), { ...request, gpuId }, started);
   }
 
   private async runHttpGatewayClip(request: ClusterH3ClipRequest, started: number): Promise<ClusterH3ClipResult> {
     const gw = this.config.httpGateway;
-    if (!gw) throw new Error('clusterH3.httpGateway configuration is missing');
-    const base = gw.baseUrl.replace(/\/+$/u, '');
+    if (!gw || !gw.baseUrl) throw new Error('clusterH3.httpGateway.baseUrl configuration is missing');
+    const base = gw.baseUrl.replace(/\/+$/u, '').replace(/\/v2\/video_generation$/iu, '');
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (gw.apiKey) headers.Authorization = `Bearer ${gw.apiKey}`;
 
@@ -378,56 +402,242 @@ export class ClusterH3Adapter {
         role,
       });
     }
+    for (const aud of request.referenceAudios || []) {
+      if (!fs.existsSync(aud.absolutePath)) continue;
+      const bytes = fs.readFileSync(aud.absolutePath);
+      const ext = path.extname(aud.absolutePath).toLowerCase();
+      const mime = ext === '.wav' ? 'audio/wav' : ext === '.flac' ? 'audio/flac' : 'audio/mpeg';
+      content.push({
+        type: 'audio_url',
+        audio_url: { url: `data:${mime};base64,${bytes.toString('base64')}` },
+        role: 'reference_audio',
+      });
+    }
+
+    const isOfficialCloud =
+      this.config.mode === 'minimax_api' || /api\.minimax(?:i)?\.(?:io|com)/iu.test(base);
+    const model = gw.model || 'MiniMax-H3';
+    const hasRefMedia = request.referenceImages.length > 0;
+    const officialRatio =
+      hasRefMedia && model !== 'MiniMax-H3-Lite' ? 'adaptive' : request.aspectRatio;
+
+    const submitPayload: Record<string, unknown> = isOfficialCloud
+      ? {
+          model,
+          duration: Math.round(request.durationSec),
+          resolution: gw.resolution || '768P',
+          ratio: officialRatio,
+          seed: request.seed,
+          content,
+        }
+      : {
+          model,
+          task_mode: request.taskMode,
+          duration: snapDurationToH3Grid(request.durationSec),
+          ratio: request.aspectRatio,
+          megapixels: request.megapixels,
+          seed: request.seed,
+          content,
+        };
 
     const submitResp = await fetch(`${base}/v2/video_generation`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({
-        model: gw.model || 'MiniMax-H3',
-        task_mode: request.taskMode,
-        duration: snapDurationToH3Grid(request.durationSec),
-        ratio: request.aspectRatio,
-        megapixels: request.megapixels,
-        seed: request.seed,
-        content,
-      }),
+      body: JSON.stringify(submitPayload),
     });
     if (!submitResp.ok) {
-      throw new Error(`H3 gateway submit failed (${submitResp.status}): ${await submitResp.text()}`);
+      throw new Error(`H3 API submit failed (${submitResp.status}): ${await submitResp.text()}`);
     }
-    const submitJson = (await submitResp.json()) as { task_id?: string; id?: string; download_url?: string };
-    const taskId = submitJson.task_id || submitJson.id;
-    let downloadUrl = submitJson.download_url;
+    const submitJson = (await submitResp.json()) as {
+      task_id?: string;
+      id?: string;
+      download_url?: string;
+      task?: { id?: string; status?: string; content?: { url?: string } };
+    };
+    const taskId = submitJson.task?.id || submitJson.task_id || submitJson.id;
+    let downloadUrl = submitJson.task?.content?.url || submitJson.download_url;
 
-    const pollIntervalMs = gw.pollIntervalMs ?? 3000;
+    const pollIntervalMs = gw.pollIntervalMs ?? 4000;
     while (!downloadUrl) {
-      if (!taskId) throw new Error('H3 gateway returned neither task_id nor download_url');
+      if (!taskId) throw new Error('H3 API returned neither task_id nor download_url');
       await new Promise((r) => setTimeout(r, pollIntervalMs));
       const pollResp = await fetch(`${base}/v2/query/video_generation/${encodeURIComponent(taskId)}`, { headers });
-      if (!pollResp.ok) throw new Error(`H3 gateway poll failed (${pollResp.status}): ${await pollResp.text()}`);
+      if (!pollResp.ok) throw new Error(`H3 API poll failed (${pollResp.status}): ${await pollResp.text()}`);
       const pollJson = (await pollResp.json()) as {
         status?: string;
         download_url?: string;
+        video_url?: string;
+        file_id?: string;
         output_path?: string;
-        error?: string;
+        error?: string | { message?: string };
+        message?: string;
+        task?: {
+          status?: string;
+          error?: { message?: string } | string;
+          content?: { url?: string };
+        };
       };
-      const st = String(pollJson.status || '').toLowerCase();
-      if (st === 'failed' || st === 'error') {
-        throw new Error(`H3 gateway job ${taskId} failed: ${pollJson.error || 'unknown error'}`);
+      const st = String(pollJson.task?.status || pollJson.status || '').toLowerCase();
+      if (/^(?:failed|fail|error|cancelled|canceled)$/u.test(st)) {
+        const errObj = pollJson.task?.error || pollJson.error;
+        const errMsg =
+          typeof errObj === 'string'
+            ? errObj
+            : errObj?.message || pollJson.message || 'unknown error';
+        throw new Error(`H3 API job ${taskId} failed: ${errMsg}`);
       }
-      if (st === 'succeeded' || st === 'success' || st === 'completed') {
+      if (/^(?:succeeded|success|completed|done)$/u.test(st)) {
         if (pollJson.output_path && fs.existsSync(pollJson.output_path)) {
           return this.ingestGeneratedVideoFile(pollJson.output_path, request, started);
         }
-        downloadUrl = pollJson.download_url;
+        downloadUrl = pollJson.task?.content?.url || pollJson.download_url || pollJson.video_url;
+        if (!downloadUrl && pollJson.file_id) {
+          const fileResp = await fetch(
+            `${base}/v1/files/retrieve?file_id=${encodeURIComponent(pollJson.file_id)}`,
+            { headers },
+          );
+          if (fileResp.ok) {
+            const fileJson = (await fileResp.json()) as { file?: { download_url?: string } };
+            downloadUrl = fileJson.file?.download_url;
+          }
+        }
+        if (!downloadUrl) {
+          throw new Error(`H3 API job ${taskId} succeeded without content.url or download_url`);
+        }
       }
     }
 
     const dl = await this.desktopHandle.desktop.downloadGeneratedMedia({
       requestId: `dl-${request.clipKey}`,
       url: downloadUrl,
-      headers: gw.apiKey ? { Authorization: `Bearer ${gw.apiKey}` } : undefined,
+      headers: gw.apiKey && !/^https?:\/\/[^/]*s3/iu.test(downloadUrl) ? { Authorization: `Bearer ${gw.apiKey}` } : undefined,
       fileName: `${request.clipKey}.mp4`,
+      noTimeout: true,
+    });
+    const absPath = path.join(this.desktopHandle.assetRoot, ...dl.relativePath.split('/'));
+    return this.ingestGeneratedVideoFile(absPath, request, started);
+  }
+
+  private async runRunningHubCloudClip(request: ClusterH3ClipRequest, started: number): Promise<ClusterH3ClipResult> {
+    const rh = this.config.runningHub;
+    if (!rh || !rh.appId || !rh.requestTemplate) {
+      throw new Error('clusterH3.runningHub.{appId, requestTemplate} configuration is missing');
+    }
+    const base = (rh.baseUrl || 'https://www.runninghub.ai').replace(/\/+$/u, '');
+    const authHeaders: Record<string, string> = rh.apiKey ? { Authorization: `Bearer ${rh.apiKey}` } : {};
+
+    const uploadedNames: string[] = [];
+    for (let i = 0; i < request.referenceImages.length; i++) {
+      const img = request.referenceImages[i];
+      const bytes = fs.readFileSync(img.absolutePath);
+      const ext = path.extname(img.absolutePath).toLowerCase() || '.png';
+      const mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png';
+      const form = new FormData();
+      form.append('file', new Blob([new Uint8Array(bytes)], { type: mime }), `${request.clipKey}_ref${i + 1}${ext}`);
+      const upResp = await fetch(`${base}/openapi/v2/media/upload/binary`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: form,
+      });
+      if (!upResp.ok) {
+        throw new Error(`RunningHub media upload failed (${upResp.status}): ${await upResp.text()}`);
+      }
+      const upJson = (await upResp.json()) as { data?: { fileName?: string }; fileName?: string };
+      const cloudFileName = upJson.data?.fileName || upJson.fileName;
+      if (!cloudFileName) {
+        throw new Error(`RunningHub media upload returned no data.fileName for ${img.absolutePath}`);
+      }
+      uploadedNames.push(cloudFileName);
+    }
+
+    const uploadedAudios: Array<{ slotIndex: number; fileName: string }> = [];
+    for (const aud of request.referenceAudios || []) {
+      if (!fs.existsSync(aud.absolutePath)) continue;
+      const bytes = fs.readFileSync(aud.absolutePath);
+      const ext = path.extname(aud.absolutePath).toLowerCase() || '.mp3';
+      const mime = ext === '.wav' ? 'audio/wav' : ext === '.flac' ? 'audio/flac' : 'audio/mpeg';
+      const form = new FormData();
+      form.append('file', new Blob([new Uint8Array(bytes)], { type: mime }), `${request.clipKey}_audio${aud.slotIndex + 1}${ext}`);
+      const upResp = await fetch(`${base}/openapi/v2/media/upload/binary`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: form,
+      });
+      if (!upResp.ok) {
+        throw new Error(`RunningHub audio upload failed (${upResp.status}): ${await upResp.text()}`);
+      }
+      const upJson = (await upResp.json()) as { data?: { fileName?: string }; fileName?: string };
+      const cloudFileName = upJson.data?.fileName || upJson.fileName;
+      if (!cloudFileName) {
+        throw new Error(`RunningHub audio upload returned no data.fileName for ${aud.absolutePath}`);
+      }
+      uploadedAudios.push({ slotIndex: aud.slotIndex, fileName: cloudFileName });
+    }
+
+    const occupiedSlots = new Set(uploadedNames.map((_, idx) => idx));
+    const occupiedAudioSlots = new Set(uploadedAudios.map((a) => a.slotIndex));
+    const firstFrameIdx = request.referenceImages.findIndex((r) => r.role === 'first-frame');
+    const lastFrameIdx = request.referenceImages.findIndex((r) => r.role === 'last-frame');
+    const vars: Record<string, unknown> = {
+      prompt: request.prompt,
+      duration: Math.round(request.durationSec),
+      aspect_ratio: request.aspectRatio,
+      ratio: request.aspectRatio,
+      seed: request.seed,
+      first_image: firstFrameIdx >= 0 ? uploadedNames[firstFrameIdx] : uploadedNames[0] || '',
+      last_image: lastFrameIdx >= 0 ? uploadedNames[lastFrameIdx] : '',
+      ...Object.fromEntries(uploadedNames.map((fn, idx) => [`image_${idx + 1}`, fn])),
+      ...Object.fromEntries(uploadedAudios.map((a) => [`audio_${a.slotIndex + 1}`, a.fileName])),
+    };
+    const submitBody = bindRunningHubAppTemplate(rh.requestTemplate, vars, occupiedSlots, occupiedAudioSlots);
+
+    const submitResp = await fetch(`${base}/openapi/v2/run/ai-app/${encodeURIComponent(rh.appId)}`, {
+      method: 'POST',
+      headers: { ...authHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify(submitBody),
+    });
+    if (!submitResp.ok) {
+      throw new Error(`RunningHub AI App submit failed (${submitResp.status}): ${await submitResp.text()}`);
+    }
+    const submitJson = (await submitResp.json()) as { taskId?: string; data?: { taskId?: string }; errorMessage?: string };
+    const taskId = submitJson.taskId || submitJson.data?.taskId;
+    if (!taskId) {
+      throw new Error(`RunningHub AI App returned no taskId: ${submitJson.errorMessage || JSON.stringify(submitJson)}`);
+    }
+
+    const pollIntervalMs = rh.pollIntervalMs ?? 4000;
+    let candidate: { resultUrl: string; archiveHint?: boolean } | undefined;
+    while (!candidate) {
+      await new Promise((r) => setTimeout(r, pollIntervalMs));
+      const pollResp = await fetch(`${base}/openapi/v2/query`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ taskId }),
+      });
+      if (!pollResp.ok) {
+        throw new Error(`RunningHub poll failed (${pollResp.status}): ${await pollResp.text()}`);
+      }
+      const pollJson = (await pollResp.json()) as { status?: string; errorMessage?: string; results?: unknown[] };
+      const st = String(pollJson.status || '').toLowerCase();
+      if (/^(?:failed|fail|error|cancelled|canceled)$/u.test(st)) {
+        throw new Error(`RunningHub job ${taskId} failed: ${pollJson.errorMessage || 'unknown error'}`);
+      }
+      const found = runningHubVideoResults(pollJson, rh.outputNodeIds || []);
+      if (found.length > 0) {
+        candidate = found[0];
+        break;
+      }
+      if (/^(?:succeeded|success|completed|done)$/u.test(st)) {
+        throw new Error(`RunningHub job ${taskId} completed without downloadable video results`);
+      }
+    }
+
+    const dl = await this.desktopHandle.desktop.downloadGeneratedMedia({
+      requestId: `dl-rh-${request.clipKey}`,
+      url: candidate.resultUrl,
+      fileName: `${request.clipKey}.mp4`,
+      allowVideoArchive: true,
+      archiveHint: candidate.archiveHint,
       noTimeout: true,
     });
     const absPath = path.join(this.desktopHandle.assetRoot, ...dl.relativePath.split('/'));
@@ -448,7 +658,7 @@ export class ClusterH3Adapter {
       [
         '-hide_banner',
         '-loglevel',
-        'error',
+        '-error',
         '-y',
         '-f',
         'lavfi',
@@ -484,7 +694,7 @@ export class ClusterH3Adapter {
         '-threads',
         '1',
         outFile,
-      ],
+      ].map((x) => (x === '-error' ? 'error' : x)),
       {},
     );
     if (res.code !== 0) {

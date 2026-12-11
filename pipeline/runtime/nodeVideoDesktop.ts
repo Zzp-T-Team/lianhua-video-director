@@ -22,11 +22,16 @@ import type {
   WorkbenchMediaSource,
 } from '../../src/videoWorkbenchTypes';
 
+import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
-const { createVideoWorkbench } = require('../../electron/videoWorkbench.cjs');
-const { createVideoTaskCheckpointJournal } = require('../../electron/videoTaskCheckpoint.cjs');
-const { readVideoReferenceImage, storeVideoReferenceImage } = require('../../electron/videoReferenceImage.cjs');
-const { importVideoArchive } = require('../../electron/videoArchive.cjs');
+const __runtimeDir = path.dirname(fileURLToPath(import.meta.url));
+const __mediaDir = fs.existsSync(path.join(__runtimeDir, 'media', 'videoWorkbench.cjs'))
+  ? path.join(__runtimeDir, 'media')
+  : path.resolve(__runtimeDir, '..', 'runtime', 'media');
+const { createVideoWorkbench } = require(path.join(__mediaDir, 'videoWorkbench.cjs'));
+const { createVideoTaskCheckpointJournal } = require(path.join(__mediaDir, 'videoTaskCheckpoint.cjs'));
+const { readVideoReferenceImage, storeVideoReferenceImage } = require(path.join(__mediaDir, 'videoReferenceImage.cjs'));
+const { importVideoArchive } = require(path.join(__mediaDir, 'videoArchive.cjs'));
 
 const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 

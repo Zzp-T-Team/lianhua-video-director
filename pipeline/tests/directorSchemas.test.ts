@@ -1,3 +1,22 @@
+import { applySurgicalRetakePlanToDirection, buildSurgicalRetakePlan, parseDefectSegmentTargets } from '../director/retakePlanner';
+import { estimateSegmentNaturalDuration } from '../director/segmentMicroDirector';
+import { computeEpisodeExitWorldState } from '../runtime/worldState';
+import { buildCommercialAssSubtitles, wrapVerticalSubtitleLines } from '../runtime/soundDesign';
+import { injectThreeFieldH3AudioTimbreAnchors } from '../stages/stage6_videos';
+import { computeSpeechFirstDurationFloorSec } from '../adapters/scriptSource';
+import { attachCharacterVoiceAsset, selectDistinctTtsVoiceForCharacter } from '../adapters/voiceCastingAdapter';
+import { inheritProductionBibleFromPreviousRun } from '../runtime/bibleInheritance';
+import { PipelineProjectStore } from '../runtime/projectStore';
+import { createInitialState } from '../../src/storage';
+import { prepareVideoAudioDraft } from '../../src/videoAudioReferences';
+import { estimateEpisodeDurationFromText } from '../adapters/scriptSource';
+import { bindRunningHubAppTemplate } from '../adapters/clusterH3Adapter';
+import { filterCharactersToBoundReferences, lockStaticCharacterCoreDna } from '../runtime/referencePolicy';
+import { coalesceExcessiveH3TimeWindows } from '../stages/stage4_prompts';
+import { buildEpisodeSrtSubtitles } from '../stages/stage7_assemble';
+import { isFormattedShortDramaScript } from '../director/scriptAdapterAgent';
+import { matchesSegmentSelector, ProducerTaskBoardManager } from '../director/producerTaskBoard';
+import { buildDefaultConfig } from '../config';
 import assert from 'node:assert/strict';
 import { cameraTermOptions, lightingTermOptions } from '../../src/directorPresets';
 import { validateAndNormalizeShowBible } from '../director/showBiblePlanner';
@@ -669,5 +688,462 @@ assert.equal(v6Round2Dir.segments[1]?.taskMode, 'keyframe', 'phone/UI prop beats
 assert.equal(v6Round2Dir.segments[1]?.shotCount, 1);
 assert.equal(v6Round2Dir.segments[2]?.taskMode, 'ref2va', 'calm single-actor same-timeline beat can remain ref2va');
 assert.equal(v6Round2Dir.segments[2]?.shotCount, 1, 'ref2va also locks shotCount=1 to block 2-shot temporal jump cuts');
+
+
+// 13. Headless Multi-Agent Director Engine tests (Prose detection, plain TXT parser, Costume Ledger, Eyeline, Bound <Subject>, Time-window coalescing, SRT, TaskBoard)
+assert.equal(isFormattedShortDramaScript('林晚推开沉重的红木大门，心里满是不甘与愤怒，六年来的委屈涌上心头。'), false);
+assert.equal(isFormattedShortDramaScript('出场人物：林晚、顾沉\n**第1场｜00:00—00:16**\n△林晚摔下合同。\n**林晚**：签字吧。'), true);
+
+const plainParsed = parseScreenwriterMarkdown({
+  bookId: 'plain_novel',
+  bookTitle: '逆袭短剧',
+  markdown: '△林晚猛地推开大门。\n**林晚**：今天这笔账我们算清楚！\n△顾沉愕然抬头。\n**顾沉**：你怎么会在这里？',
+});
+assert.equal(plainParsed.length, 1);
+assert.equal(plainParsed[0].episodeNumber, 1);
+assert.ok((plainParsed[0].annotatedDurationSec || 0) >= 16);
+assert.equal((plainParsed[0].annotatedDurationSec || 0) % 8, 0);
+assert.ok(estimateEpisodeDurationFromText('这是一段大约两百字的小说散文叙事。'.repeat(20), 8) >= 16);
+
+// Costume continuity ledger + 180-degree dialogue eyeline alternation
+const ledgerPlan: VideoSequencePlan = {
+  ...fakePlan,
+  segments: [
+    { ...fakePlan.segments[0], id: 'lg1', index: 1, content: '对峙开场' },
+    { ...fakePlan.segments[1], id: 'lg2', index: 2, content: '原地沉默凝视' },
+    { ...fakePlan.segments[1], id: 'lg3', index: 3, content: '对方回话' },
+  ],
+};
+const twoChars: Character[] = [
+  chars[0],
+  { ...chars[0], id: 'c2', name: '顾沉' },
+];
+const ledgerDir = validateAndNormalizeEpisodeDirection(
+  {
+    segments: [
+      {
+        segmentId: 'lg1', segmentIndex: 1, sceneCutGroupId: 'scene1', isSceneOpening: true,
+        focusCharacterNames: ['许洛薇'], characterCostumeStates: { 许洛薇: 'night_bloodied' },
+      },
+      {
+        segmentId: 'lg2', segmentIndex: 2, sceneCutGroupId: 'scene1', isSceneOpening: false,
+        focusCharacterNames: ['顾沉'],
+      },
+      {
+        segmentId: 'lg3', segmentIndex: 3, sceneCutGroupId: 'scene1', isSceneOpening: false,
+        focusCharacterNames: ['许洛薇'], // omitted characterCostumeStates -> must inherit night_bloodied!
+      },
+    ],
+  },
+  {
+    episodeNumber: 1, chapterId: 'ch1', plan: ledgerPlan, showBible: bible,
+    clusterH3: { mode: 'mock', preferredTaskMode: 'auto', maxReferenceImages: 4, defaultDurationSec: 8, aspectRatio: '9:16', megapixels: 0.8, promptLanguage: 'en', maxConcurrency: 1 },
+    characters: twoChars, locations: locs, entityCardPlan: cardWithCostumes,
+  },
+);
+assert.equal(ledgerDir.segments[0].dramaticFunction, 'hook');
+assert.equal(ledgerDir.segments[2].dramaticFunction, 'cliffhanger');
+assert.equal(ledgerDir.segments[2].characterCostumeStates?.['许洛薇'], 'night_bloodied', 'costume ledger carries forward active costume inside same scene');
+assert.notEqual(ledgerDir.segments[1].eyelineHint, ledgerDir.segments[2].eyelineHint, 'reverse shots alternate 180-degree eyeline');
+
+// <Subject N> bound-reference filter & static core_dna lock
+const boundFiltered = filterCharactersToBoundReferences({
+  scopedCharacters: [
+    chars[0],
+    { ...chars[0], id: 'c_unreferenced_extra', name: '路人甲' },
+  ],
+  spec: { ...ledgerDir.segments[0], taskMode: 'ref2va', chainFromPreviousTail: false },
+  boundAssets: [assetNight],
+});
+assert.deepEqual(boundFiltered.map((c) => c.id), ['c1'], 'unreferenced background extra excluded from Ref2VA <Subject>');
+const lockedDna = lockStaticCharacterCoreDna({ ...chars[0], motionHabits: '说话爱挥手', negativeContinuity: '不要短发' }, '夜戏礼服');
+assert.equal(lockedDna.outfit, '夜戏礼服');
+assert.equal(lockedDna.motionHabits, '');
+
+// Coalesce >3 From..to micro-windows
+const denseH3 = [
+  'integrated_multimodal_description:',
+  '[Shot 1] Photorealistic 9:16.',
+  'From 0.00 to 1.00 seconds of this clip, she turns her head.',
+  'From 1.00 to 1.60 seconds of this clip, she inhales softly.',
+  'From 1.60 to 3.20 seconds of this clip, she raises the contract.',
+  'From 3.20 to 5.50 seconds of this clip, Lin Wan (S1) says: <d>[Chinese]签字吧。</d>',
+  'From 5.50 to 8.00 seconds of this clip, she holds her gaze steadily.',
+].join('\n');
+const coalescedH3 = coalesceExcessiveH3TimeWindows(denseH3, 3);
+assert.equal((coalescedH3.match(/From \d+\.\d+ to \d+\.\d+ seconds/gu) || []).length, 3);
+assert.equal(coalescedH3.includes('<d>[Chinese]签字吧。</d>'), true);
+
+// RunningHub v2 template slot binding clears unused image slots
+const rhBound = bindRunningHubAppTemplate(
+  JSON.stringify({
+    nodeInfoList: [
+      { nodeId: '1', fieldName: 'prompt', fieldValue: '{{prompt}}' },
+      { nodeId: '2', fieldName: 'image', fieldValue: '{{image_1}}' },
+      { nodeId: '3', fieldName: 'image', fieldValue: '{{image_2}}' },
+    ],
+  }),
+  { prompt: 'hello', image_1: 'cloud_a.png' },
+  new Set([0]),
+);
+assert.equal((rhBound.nodeInfoList as Array<{ fieldValue: string }>)[1].fieldValue, 'cloud_a.png');
+assert.equal((rhBound.nodeInfoList as Array<{ fieldValue: string }>)[2].fieldValue, '');
+
+// Frame-accurate SRT subtitle generation & ProducerTaskBoardManager
+const srtSample = buildEpisodeSrtSubtitles({
+  plan: undefined,
+  storyboards: [],
+  epClips: [
+    {
+      episodeNumber: 1, chapterId: 'ch1', sequencePlanId: 'p1', segmentId: 's1', segmentIndex: 1,
+      storyboardId: 'b1', sceneCutGroupId: 'ep1_scene1', taskMode: 'keyframe', promptLanguage: 'en',
+      promptText: 'From 1.00 to 4.00 seconds, Lin Wan (S1) says: <d>[Chinese]今天算清这笔账。</d>',
+      referenceAssetIds: [], videoAssetId: 'v1', relativePath: 'video/v1.mp4', absolutePath: '/tmp/v1.mp4',
+      checksum: 'abc', durationSec: 8, width: 672, height: 1216, hasAudio: true, wallTimeMs: 100,
+    },
+  ],
+  crossSceneTransitionSec: 0,
+});
+assert.match(srtSample, /00:00:00,120 -->/);
+assert.match(srtSample, /今天算清这笔账。/);
+
+assert.equal(matchesSegmentSelector(['ep01_seg03', '2:1'], { episodeNumber: 1, segmentIndex: 3 }), true);
+assert.equal(matchesSegmentSelector(['ep01_seg03', '2:1'], { episodeNumber: 2, segmentIndex: 1 }), true);
+assert.equal(matchesSegmentSelector(['ep01_seg03'], { episodeNumber: 1, segmentIndex: 2 }), false);
+
+const tmpTbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lianhua-tb-'));
+const tb = new ProducerTaskBoardManager(buildDefaultConfig({ runId: 'tb-test', runDir: tmpTbDir }));
+await tb.runTask(
+  { taskId: 't1', stage: 'stage0_ingest', assignedAgent: 'producer_orchestrator', title: 'Ingest' },
+  async () => ({ result: 42, summary: 'ok' }),
+);
+assert.equal(tb.snapshot.tasks[0].status, 'completed');
+assert.match(tb.renderMarkdownSummary(), /Producer DAG Task Board/);
+fs.rmSync(tmpTbDir, { recursive: true, force: true });
+
+
+// 14. v5.5.2 Upgrades: Speech-First Duration Floor, Distinct Voice Casting + H3 <Audio 1> Binding, RunningHub Audio Slots, Exact H3 Timed SRT, Cross-Run Bible Inheritance
+const denseDialogueScript = [
+  '### 第1集 密集交锋',
+  '**林晚**：第一句台词足足有二十二个字用来测试自然戏剧语速下限保护！',
+  '**顾沉**：第二句反击台词同样超过二十个字确保不会被硬塞进短短八秒里！',
+  '**林晚**：第三句继续追问真相让系统自动按八秒网格向上扩容分段预算！',
+  '△林晚转身走向大门。',
+].join('\n');
+const speechFloor = computeSpeechFirstDurationFloorSec(denseDialogueScript, 8);
+assert.ok(speechFloor >= 24, `Expected speechFloor >= 24s for ~70 spoken chars, got ${speechFloor}s`);
+assert.equal(speechFloor % 8, 0);
+
+// Distinct TTS voice assignment across co-starring female/male characters + H3 <Audio 1> prompt binding
+const usedVoiceSet = new Set<string>();
+const vFemale1 = selectDistinctTtsVoiceForCharacter({ name: '林晚', gender: '女', apparentAge: '25岁' }, usedVoiceSet);
+const vFemale2 = selectDistinctTtsVoiceForCharacter({ name: '周秀兰', gender: '女', apparentAge: '52岁' }, usedVoiceSet);
+const vMale1 = selectDistinctTtsVoiceForCharacter({ name: '顾沉', gender: '男', apparentAge: '28岁' }, usedVoiceSet);
+assert.notEqual(vFemale1, vFemale2, 'co-starring female leads get distinct voice IDs');
+assert.notEqual(vFemale1, vMale1, 'male and female leads get distinct voice IDs');
+
+const audioTestState = createInitialState();
+audioTestState.project.characters = [{ ...chars[0], id: 'c_linwan', name: '林晚' }];
+const fakeVoiceAsset: ReferenceAsset = {
+  id: 'voice_linwan_01',
+  name: '林晚-声纹.mp3',
+  type: 'audio',
+  role: 'audio',
+  referenceRole: 'audio',
+  source: 'generated',
+  mediaType: 'audio',
+  mimeType: 'audio/mpeg',
+  relativePath: 'audio/linwan.mp3',
+  fileName: 'linwan.mp3',
+  tags: ['character-voice-anchor'],
+  createdAt: 1,
+  updatedAt: 1,
+};
+attachCharacterVoiceAsset(audioTestState.project, audioTestState.project.characters[0], fakeVoiceAsset, '清冷女声');
+const boundAudioDraft = prepareVideoAudioDraft(
+  audioTestState.project,
+  {
+    name: 'ep01_seg01',
+    prompt: [
+      'subject_definitions:',
+      '<Subject 1> is 林晚, preserving face and black evening dress from <Picture 1>.',
+      '',
+      'summary:',
+      '[reference generation] Lin Wan confronts him.',
+      '',
+      'retention_analysis:',
+      '<Subject 1>: fully_preserved.',
+      '',
+      'detailed_description:',
+      '[Shot 1] Vertical 9:16.',
+      'From 2.40 to 5.60 seconds of this clip, 林晚 (S1) says: <d>[Chinese]婚约作废。</d>',
+      '',
+      'overall_soundscape:',
+      'Indoor hall.',
+      '',
+      'non_diegetic_music:',
+      'N/A',
+    ].join('\n'),
+    backend: 'api',
+    parameters: {},
+    references: [],
+    source: { language: 'en', promptFormat: 'h3' },
+  },
+  {
+    enabled: true,
+    provider: 'minimax_h3',
+    model: 'MiniMax-H3',
+    endpoint: '',
+    statusEndpointTemplate: '',
+    apiKey: '',
+    authHeader: 'Authorization',
+    authScheme: 'Bearer',
+    taskIdPath: 'task_id',
+    statusPath: 'task.status',
+    resultUrlPath: 'task.content.url',
+  },
+);
+assert.equal(boundAudioDraft.audioReferences?.length, 1, 'speaking character automatically binds 1 H3 audio slot');
+assert.match(boundAudioDraft.prompt, /<Audio 1>/, '6-field H3 prompt injects <Audio 1> voice binding');
+
+// RunningHub audio template slot clearing
+const rhAudioBound = bindRunningHubAppTemplate(
+  JSON.stringify({
+    nodeInfoList: [
+      { nodeId: '1', fieldName: 'prompt', fieldValue: '{{prompt}}' },
+      { nodeId: '2', fieldName: 'audio', fieldValue: '{{audio_1}}' },
+      { nodeId: '3', fieldName: 'audio', fieldValue: '{{audio_2}}' },
+    ],
+  }),
+  { prompt: 'hi', audio_1: 'voice1.mp3' },
+  new Set(),
+  new Set([0]),
+);
+assert.equal((rhAudioBound.nodeInfoList as Array<{ fieldValue: string }>)[1].fieldValue, 'voice1.mp3');
+assert.equal((rhAudioBound.nodeInfoList as Array<{ fieldValue: string }>)[2].fieldValue, '');
+
+// Exact H3 `From 2.40 to 5.60 seconds` speech window SRT timestamp alignment
+const exactTimedSrt = buildEpisodeSrtSubtitles({
+  plan: undefined,
+  storyboards: [],
+  epClips: [
+    {
+      episodeNumber: 1, chapterId: 'ch1', sequencePlanId: 'p1', segmentId: 's1', segmentIndex: 1,
+      storyboardId: 'b1', sceneCutGroupId: 'ep1_scene1', taskMode: 'keyframe', promptLanguage: 'en',
+      promptText: [
+        'integrated_multimodal_description:',
+        '[Shot 1] Photorealistic 9:16.',
+        'From 0.00 to 2.40 seconds of this clip, she pushes open the heavy door.',
+        'From 2.40 to 5.60 seconds of this clip, Lin Wan (S1) says: <d>[Chinese]从今天起，婚约作废。</d>',
+        'From 5.60 to 8.00 seconds of this clip, she holds her cold gaze.',
+      ].join('\n'),
+      referenceAssetIds: [], videoAssetId: 'v1', relativePath: 'video/v1.mp4', absolutePath: '/tmp/v1.mp4',
+      checksum: 'abc', durationSec: 8, width: 672, height: 1216, hasAudio: true, wallTimeMs: 100,
+    },
+  ],
+  crossSceneTransitionSec: 0,
+});
+assert.match(exactTimedSrt, /00:00:02,400 --> 00:00:05,600/, `Expected exact H3 speech window 02,400 --> 05,600, got: ${exactTimedSrt}`);
+
+// Cross-batch Production Bible & Asset SHA-256 Inheritance + 8-Agent TaskBoard check
+const prevBatchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lianhua-prev-batch-'));
+const nextBatchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lianhua-next-batch-'));
+try {
+  const prevStore = new PipelineProjectStore(prevBatchDir);
+  const prevManifest = prevStore.loadOrCreateManifest('batch-ep1-2');
+  prevManifest.showBible = bible;
+  prevStore.saveManifest(prevManifest);
+  const prevState = prevStore.loadOrCreateState();
+  const sampleImgBytes = Buffer.from('89504e470d0a1a0a', 'hex');
+  const relImg = 'image/lead_face.png';
+  fs.mkdirSync(path.join(prevStore.assetRoot, 'image'), { recursive: true });
+  fs.writeFileSync(path.join(prevStore.assetRoot, 'image', 'lead_face.png'), sampleImgBytes);
+  prevState.project.assets.push({
+    id: 'asset_lead_1', name: '林晚-full-body', type: 'character', role: 'character', referenceRole: 'character',
+    source: 'generated', mediaType: 'image', relativePath: relImg, width: 1024, height: 1824,
+    sourceEntityId: 'c_lin', createdAt: 1, updatedAt: 1,
+  });
+  prevState.project.characters = [{ ...chars[0], id: 'c_lin', name: '林晚', assetIds: ['asset_lead_1'] }];
+  prevStore.saveState(prevState, 'stage2_assets');
+
+  const nextStore = new PipelineProjectStore(nextBatchDir);
+  const nextManifest = nextStore.loadOrCreateManifest('batch-ep3-4');
+  const nextState = nextStore.loadOrCreateState();
+  const inherited = inheritProductionBibleFromPreviousRun({
+    previousRunDir: prevBatchDir,
+    state: nextState,
+    manifest: nextManifest,
+    store: nextStore,
+  });
+  assert.equal(inherited.inheritedShowBible, true);
+  assert.equal(inherited.charactersInherited, 1);
+  assert.equal(inherited.assetsCopied, 1);
+  assert.equal(fs.existsSync(path.join(nextStore.assetRoot, 'image', 'lead_face.png')), true);
+  const tb8 = new ProducerTaskBoardManager(buildDefaultConfig({ runId: 'tb8', runDir: nextBatchDir }));
+  assert.equal(tb8.snapshot.agents.length, 8, '8 specialized agents registered including voice_sound_director');
+} finally {
+  fs.rmSync(prevBatchDir, { recursive: true, force: true });
+  fs.rmSync(nextBatchDir, { recursive: true, force: true });
+}
+
+
+// 15. v5.5.3 Upgrades: Surgical Retake Planner, 3-Field <Audio 1> Injection, Dynamic Duration & Editorial Trim Safety, Prop Reference Slot, Commercial ASS Wrapping & Title Badge, Cross-Episode WorldState Handoff
+
+// 15a. Defect location parser & bounded Surgical Retake Planner
+assert.deepEqual(parseDefectSegmentTargets('ep01_seg03 left edge crop and E2-S4 drift', [1, 2]), [
+  { episodeNumber: 1, segmentIndex: 3 },
+  { episodeNumber: 2, segmentIndex: 4 },
+]);
+assert.deepEqual(parseDefectSegmentTargets('第1集第2段人物切半', [1]), [{ episodeNumber: 1, segmentIndex: 2 }]);
+
+const tmpRetakeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lianhua-retake-'));
+try {
+  fs.mkdirSync(path.join(tmpRetakeDir, 'council'), { recursive: true });
+  fs.mkdirSync(path.join(tmpRetakeDir, 'deliverables', 'prompts'), { recursive: true });
+  const retakeManifest = {
+    runId: 'retake-test',
+    createdAt: '2026-12-11T00:00:00Z',
+    updatedAt: '2026-12-11T00:00:00Z',
+    completedStages: ['stage7_assemble'],
+    episodes: [{ episodeNumber: 1, episodeTitle: '第1集', chapterId: 'ch1' }],
+    directionPlans: {
+      1: {
+        version: 1,
+        episodeNumber: 1,
+        chapterId: 'ch1',
+        sequencePlanId: 'p1',
+        segments: [
+          { ...epDir.segments[0], segmentId: 'seg1', segmentIndex: 1, taskMode: 'keyframe' },
+          { ...epDir.segments[1], segmentId: 'seg2', segmentIndex: 2, taskMode: 'ref2va', chainFromPreviousTail: true, generateFirstFrame: false },
+        ],
+      },
+    },
+    clips: [
+      { episodeNumber: 1, segmentId: 'seg1', segmentIndex: 1, durationSec: 8, width: 672, height: 1216, hasAudio: true },
+      { episodeNumber: 1, segmentId: 'seg2', segmentIndex: 2, durationSec: 8, width: 672, height: 1216, hasAudio: false },
+    ],
+  } as any;
+  fs.writeFileSync(path.join(tmpRetakeDir, 'manifest.json'), JSON.stringify(retakeManifest));
+  fs.writeFileSync(
+    path.join(tmpRetakeDir, 'council', 'council_minutes.json'),
+    JSON.stringify({
+      synthesis: {
+        consensusFindings: [
+          {
+            severity: 'P0',
+            title: 'ep01_seg02 Ref2VA 左缘裁切与人物漂移',
+            agreedBy: ['gpt-6.2-sol', 'Gemini Neon'],
+            evidence: 'ep01_seg02 角色偏出画框',
+            targetStageOrFile: 'stage6_videos.ts',
+            concreteChange: '升级首帧锁定',
+          },
+        ],
+      },
+    }),
+  );
+  const plannedRetake = buildSurgicalRetakePlan({ runDir: tmpRetakeDir, manifest: retakeManifest, maxPerEpisode: 2 });
+  assert.deepEqual(plannedRetake.selectedSegmentKeys, ['ep01_seg02']);
+  assert.equal(plannedRetake.overrides['ep01_seg02'].forceKeyframePixelLock, true);
+  assert.equal(plannedRetake.overrides['ep01_seg02'].seedOffset, 107);
+  applySurgicalRetakePlanToDirection(retakeManifest.directionPlans, plannedRetake);
+  assert.equal(retakeManifest.directionPlans[1].segments[1].taskMode, 'keyframe', 'retake upgrades unstable ref2va to keyframe pixel lock');
+  assert.equal(retakeManifest.directionPlans[1].segments[1].generateFirstFrame, true);
+  assert.equal(retakeManifest.directionPlans[1].segments[1].chainFromPreviousTail, false);
+} finally {
+  fs.rmSync(tmpRetakeDir, { recursive: true, force: true });
+}
+
+// 15b. 3-Field `integrated_multimodal_description` <Audio 1> voice timbre injection
+const threeFieldPrompt = [
+  'integrated_multimodal_description:',
+  '[Shot 1] Photorealistic vertical 9:16.',
+  'From 1.20 to 4.20 seconds of this clip, 林晚 (S1) says: <d>[Chinese]协议已经生效。</d>',
+  '',
+  'overall_soundscape:',
+  'Quiet corridor.',
+  '',
+  'non_diegetic_music:',
+  'N/A',
+].join('\n');
+const threeFieldWithAudio = injectThreeFieldH3AudioTimbreAnchors({
+  prompt: threeFieldPrompt,
+  audioReferences: [{ slotIndex: 0, target: { kind: 'character', characterId: 'c_linwan' } }],
+  characters: [{ id: 'c_linwan', name: '林晚' }],
+  language: 'en',
+});
+assert.match(threeFieldWithAudio, /<Audio 1> anchors 林晚's speaking voice timbre/);
+assert.equal(threeFieldWithAudio.startsWith('integrated_multimodal_description:'), true, 'preserves pure 3-field H3 header structure');
+
+// 15c. Dynamic H3 duration estimation & Editorial Trim safety invariant (never trims tail-chained predecessor!)
+const shortBeatEst = estimateSegmentNaturalDuration({
+  segContent: '△林晚冷冷抬头。\n**林晚**：退婚！',
+  dialogueCount: 1,
+  spokenChars: 3,
+  baseDurationSec: 8,
+  dramaticFunction: 'hook',
+});
+assert.ok(shortBeatEst.recommendedDurationSec < 8, `Punchy 3-char beat should snap below 8s, got ${shortBeatEst.recommendedDurationSec}`);
+assert.equal(epDir.segments[0].editorialTrimOutSec, undefined, 'Segment 1 must NOT trim outSec when Segment 2 tail-chains from it');
+
+// 15d. Core Prop reference slot binding in referencePolicy
+const assetProp: ReferenceAsset = {
+  id: 'a_prop_contract', name: '退婚协议-close-up', type: 'prop', role: 'prop', referenceRole: 'prop',
+  source: 'generated', mediaType: 'image', relativePath: 'image/contract.png', imageVariant: 'close-up',
+  sourceEntityId: 'p_contract', tags: [], createdAt: 1, updatedAt: 1,
+};
+const projWithProp = {
+  ...mockProject,
+  props: [{ id: 'p_contract', name: '退婚协议', aliases: ['清算协议'], assetIds: ['a_prop_contract'] }],
+  assets: [...mockProject.assets, assetProp],
+} as unknown as Project;
+const refsWithProp = resolveSegmentRuntimeReferenceEntries({
+  project: projWithProp,
+  spec: { ...openingSpec, focusPropNames: ['退婚协议'] },
+  maxRefs: 4,
+});
+assert.ok(refsWithProp.entries.some((e) => e.role === 'prop' && e.asset.id === 'a_prop_contract'), 'Core prop card must bind into reference slots');
+
+// 15e. Commercial vertical 9:16 subtitle wrapping & ASS Title Badge generation
+const wrappedLines = wrapVerticalSubtitleLines('三分钟前城南项目的最大股东已经正式换成我的名字了！', 13);
+assert.ok(wrappedLines.length >= 2 && wrappedLines.every((l) => l.length <= 14), `Expected <=14 chars per line, got ${JSON.stringify(wrappedLines)}`);
+const assScript = buildCommercialAssSubtitles({
+  cues: [{ index: 1, startSec: 1.2, endSec: 4.5, speaker: '林晚', rawText: '婚约作废。', wrappedLines: ['婚约作废。'] }],
+  aspectRatio: '9:16',
+  showTitle: '契约反击',
+  episodeNumber: 1,
+  episodeTitle: '第1集 订婚宴退婚',
+  includeTitleBadge: true,
+});
+assert.match(assScript, /PlayResX: 1080/);
+assert.match(assScript, /TitleBadge/);
+assert.match(assScript, /《契约反击》 · 第1集/);
+
+// 15f. Cross-Episode dynamic WorldState computation & costume inheritance into Episode 2
+const ep1ExitWs = computeEpisodeExitWorldState({
+  episodeNumber: 1,
+  episodeTitle: '第1集',
+  plan: ledgerPlan,
+  directionPlan: ledgerDir,
+  project: { characters: twoChars, props: [] },
+  entityCardPlan: cardWithCostumes,
+});
+assert.equal(ep1ExitWs.characters['许洛薇']?.costumeStateKey, 'night_bloodied');
+const ep2InheritedDir = validateAndNormalizeEpisodeDirection(
+  {
+    segments: [
+      {
+        segmentId: 'seg1', segmentIndex: 1, sceneCutGroupId: 'scene1', isSceneOpening: true,
+        focusCharacterNames: ['许洛薇'], focusLocationName: '婚礼大厅',
+      },
+    ],
+  },
+  {
+    episodeNumber: 2, chapterId: 'ch2', plan: { ...fakePlan, segments: [fakePlan.segments[0]] }, showBible: bible,
+    clusterH3: { mode: 'mock', preferredTaskMode: 'auto', maxReferenceImages: 4, defaultDurationSec: 8, aspectRatio: '9:16', megapixels: 0.8, promptLanguage: 'en', maxConcurrency: 1 },
+    characters: twoChars, locations: locs, entityCardPlan: cardWithCostumes,
+    initialWorldState: ep1ExitWs,
+  },
+);
+assert.equal(ep2InheritedDir.segments[0].characterCostumeStates?.['许洛薇'], 'night_bloodied', 'Episode 2 opening in continuing location inherits Episode 1 exit costumeState');
 
 console.log('directorSchemas.test.ts PASSED');

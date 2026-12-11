@@ -7289,6 +7289,17 @@ const requestImageModelOnce = async (config: ImageApiConfig, input: string | Ima
   return { url, raw };
 };
 
+/** Headless concurrent entry point: bypasses the legacy single-window FIFO queue so Image2PoolAdapter's Semaphore controls true parallel generation. */
+export const requestImageModelConcurrent = (
+  config: ImageApiConfig,
+  input: string | ImageGenerationOptions,
+  onStart?: ImageGenerationStartHandler,
+): Promise<ImageGenerationResult> => {
+  const signal = typeof input !== 'string' ? input.signal : undefined;
+  if (signal?.aborted) return Promise.reject(createAbortError());
+  return awaitImageOperation(requestImageModelOnce(config, input, onStart), signal);
+};
+
 export const requestImageModel = (
   config: ImageApiConfig,
   input: string | ImageGenerationOptions,

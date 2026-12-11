@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { buildDefaultConfig } from '../config';
-import { runEndToEndPipeline } from '../orchestrator';
+import { runEndToEndPipeline, runSurgicalRetake } from '../orchestrator';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lianhua-e2e-mock-'));
 const scriptFile = path.join(tmpRoot, 'two_episodes.json');
@@ -50,6 +50,12 @@ const config = buildDefaultConfig({
     localPath: scriptFile,
     bookId: 'book_mock_01',
     episodes: [1, 2],
+  },
+  ttsPool: {
+    enabled: true,
+    baseUrl: 'http://mock-tts.local/v1',
+    apiKey: 'mock',
+    model: 'gpt-4o-mini-tts',
   },
   clusterH3: {
     mode: 'mock',
@@ -98,7 +104,11 @@ const mockTextHandler = async ({ label }: { label: string }) => {
         outfit: '黑色修身礼服',
         anchor: '黑礼服都市女主',
         voiceProfile: { version: 1, perceivedAge: '26岁', timbre: '低沉冷静', language: 'Chinese', source: 'story' },
-        cardVariants: ['five-view'],
+        cardVariants: ['full-body'],
+        costumeStates: [
+          { stateKey: 'gala_black', label: '宴会黑礼服', outfit: '黑色修身丝绒礼服', cardVariant: 'full-body' },
+          { stateKey: 'corridor_coat', label: '长廊风衣', outfit: '深灰剪裁长风衣', cardVariant: 'full-body' },
+        ],
       }],
       locations: [{
         name: '第1集 宴会反击主场景',
@@ -156,6 +166,14 @@ try {
   assert.equal(tailChained.length, 2, 'each episode segment 2 must chain real FFmpeg tail frame');
   assert.ok(manifest.deliverables?.combinedPath && fs.existsSync(manifest.deliverables.combinedPath), 'combined MP4 must exist');
   assert.ok(manifest.deliverables?.reportPath && fs.existsSync(manifest.deliverables.reportPath), 'delivery report must exist');
+  assert.ok(manifest.taskBoardPath && fs.existsSync(manifest.taskBoardPath), 'multi-agent DAG task_board.json must exist');
+  assert.ok(manifest.deliverables?.taskBoardReportPath && fs.existsSync(manifest.deliverables.taskBoardReportPath), 'task_board_summary.md must exist');
+  assert.ok(manifest.deliverables?.episodes[0].srtPath && fs.existsSync(manifest.deliverables.episodes[0].srtPath), 'episode_01.srt subtitle file must exist');
+  assert.ok(manifest.deliverables?.episodes[0].assPath && fs.existsSync(manifest.deliverables.episodes[0].assPath), 'episode_01.ass commercial subtitle file must exist');
+  assert.ok(manifest.deliverables?.worldStatePath && fs.existsSync(manifest.deliverables.worldStatePath), 'episode_exit_world_state.json must exist');
+  const finalState = JSON.parse(fs.readFileSync(path.join(runDir, 'state.current.json'), 'utf8'));
+  assert.ok(finalState.project.assets.some((a: { tags?: string[] }) => a.tags?.includes('face-locked-costume')), 'secondary costume card must be face-locked to primary identity card');
+  assert.ok(finalState.project.assets.some((a: { tags?: string[] }) => a.tags?.includes('character-voice-anchor')), 'voice_sound_director must synthesize character voice anchor');
   assert.equal(manifest.deliverables.episodes.length, 2, 'both episodes rendered');
   assert.equal(manifest.deliverables.episodes[0].width, 360);
   assert.equal(manifest.deliverables.episodes[0].height, 640);
@@ -174,6 +192,9 @@ try {
   const afterUsageCount = fs.readFileSync(path.join(runDir, 'logs', 'api_usage.jsonl'), 'utf8').trim().split('\n').length;
   assert.equal(resumed.clips.length, 4);
   assert.equal(afterUsageCount, beforeUsageCount, 'resuming stage6 must reuse verified clips with 0 new video calls');
+
+  const dryRetake = await runSurgicalRetake({ config, dryRun: true, mockMode: true, onLog: () => {} });
+  assert.equal(dryRetake.retakePlan.round, 1);
 
   console.log('e2eMockPipeline.test.ts PASSED (4 vertical 9:16 clips, 2 tail-chains, 2 episodes + combined MP4 + resume verified)');
 } finally {

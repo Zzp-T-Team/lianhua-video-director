@@ -3,7 +3,6 @@ import os from 'node:os';
 import path from 'node:path';
 import type { PipelineConfig } from './types';
 
-/** Load .env key-value pairs into process.env without overriding existing env vars. */
 export const loadDotEnv = (envFilePath?: string): void => {
   const candidates = envFilePath
     ? [envFilePath]
@@ -28,10 +27,6 @@ export const loadDotEnv = (envFilePath?: string): void => {
   }
 };
 
-/**
- * Resolve API key from environment or local Codex webaiproxy provider config.
- * Never logs or writes raw secrets to manifest/state files.
- */
 export const resolveWebAiProxyApiKey = (explicitKey?: string): string => {
   if (explicitKey && explicitKey.trim() && !explicitKey.startsWith('${')) {
     return explicitKey.trim();
@@ -88,15 +83,23 @@ export const buildDefaultConfig = (overrides: Partial<PipelineConfig> = {}): Pip
   const base: PipelineConfig = {
     runId,
     runDir,
+    inheritFromRunDir: overrides.inheritFromRunDir,
+    replanShowBible: overrides.replanShowBible,
     ffmpegPath: process.env.LIANHUA_FFMPEG_PATH,
     ffprobePath: process.env.LIANHUA_FFPROBE_PATH,
     scriptSource: {
-      mode: 'sqlite_ssh',
-      sshHost: 'apiproxynew',
-      sqlitePath: '/var/lib/screenwriter-workbench/app.db',
-      bookId: 'prj_c10cd770c277',
-      artifactId: 'art_d18f983a1323',
-      episodes: [4, 5],
+      mode: 'local_file',
+      localPath: './pipeline-runs/sample-short-drama.md',
+      autoAdaptProse: 'auto',
+      bookId: 'short_drama_project',
+      episodes: [],
+    },
+    precastAssets: {
+      castDir: undefined,
+      characterImages: {},
+      characterVoices: {},
+      locationImages: {},
+      propImages: {},
     },
     textPool: {
       director: {
@@ -143,17 +146,24 @@ export const buildDefaultConfig = (overrides: Partial<PipelineConfig> = {}): Pip
       comfyuiPromptPath: '/prompt',
       comfyuiWorkflows: [],
       activeComfyuiWorkflowId: null,
-      maxConcurrency: 2,
+      maxConcurrency: 3,
+    },
+    ttsPool: {
+      enabled: process.env.LIANHUA_TTS_ENABLED === '1',
+      baseUrl: process.env.TTS_BASE_URL || baseUrl,
+      apiKey: process.env.TTS_API_KEY || apiKey,
+      model: process.env.TTS_MODEL || 'gpt-4o-mini-tts',
+      speed: 1.0,
     },
     clusterH3: {
-      mode: 'local_cli',
-      preferredTaskMode: 'keyframe',
+      mode: (process.env.LIANHUA_VIDEO_MODE as PipelineConfig['clusterH3']['mode']) || 'minimax_api',
+      preferredTaskMode: 'auto',
       maxReferenceImages: 4,
       defaultDurationSec: 8,
       aspectRatio: '9:16',
-      megapixels: 1.0,
+      megapixels: 0.8,
       promptLanguage: 'en',
-      maxConcurrency: 1,
+      maxConcurrency: 2,
       localCli: {
         repoDir: '/home/zitong/Minimax-H3-Turbo',
         venvPython: '/home/zitong/venvs/h3/bin/python',
@@ -161,33 +171,42 @@ export const buildDefaultConfig = (overrides: Partial<PipelineConfig> = {}): Pip
         hfHubCache: '/mnt/hf-cache/hub',
         ref2vaLoraPath: '/home/zitong/videogen_dl/ref2v_turbo_4step_v0.1_bf16.safetensors',
         ref2vaSteps: 4,
-        baseLoraPath: '/home/zitong/videogen_dl/minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors',
+        baseLoraPath: '/home/zitong/videogen_dl/turbo_8step_v1.0.safetensors',
         baseSteps: 8,
-        baseVideoShift: 6,
-        baseAudioShift: 3,
         gpuIds: [0],
         memoryLeaseScript: '/home/zitong/videogen_dl/MemoryConstructRun-wholelease.sh',
         checkRef2vaScript: '/home/zitong/videogen_dl/overnight/check_ref2va_ready.py',
         seedBase: 42,
         referenceResizeMode: 'match',
         memoryReserveMargin: '58GB',
-        upscale1080p: {
-          enabled: true,
-          scriptPath: '/home/zitong/lianhua-e2e/scripts/cluster/upscale_video_1080p.py',
-          modelPath: '/home/zitong/videogen_dl/realesr-general-x4v3.pth',
-          denoiseStrength: 0.3,
-          batchSize: 4,
-          crf: 16,
-        },
+      },
+      httpGateway: {
+        baseUrl: process.env.MINIMAX_H3_BASE_URL || 'https://api.minimax.io',
+        apiKey: process.env.MINIMAX_API_KEY || apiKey,
+        model: process.env.MINIMAX_H3_MODEL || 'MiniMax-H3',
+        resolution: '768P',
+        pollIntervalMs: 4000,
       },
     },
     generation: {
       aspectRatio: '9:16',
-      resolution: '1080P',
+      resolution: '768P',
       segmentDurationSec: 8,
+      dynamicClipDuration: true,
+      enableJCutOverlap: true,
       audioMode: 'stereo',
       tailSelectionMode: 'last',
       crossSceneTransitionSec: 0,
+      bgmVolume: 0.14,
+      enableDramaticStingers: false,
+      fadeInSec: 0,
+      fadeOutSec: 0,
+      normalizeLoudness: true,
+      exportSubtitles: true,
+      burnSubtitles: false,
+      burnEpisodeTitleBadge: true,
+      subtitleMaxCharsPerLine: 13,
+      postDubWithTts: false,
       smokeSingleSegment: false,
     },
   };
@@ -196,6 +215,14 @@ export const buildDefaultConfig = (overrides: Partial<PipelineConfig> = {}): Pip
     ...base,
     ...overrides,
     scriptSource: { ...base.scriptSource, ...(overrides.scriptSource || {}) },
+    precastAssets: {
+      ...base.precastAssets,
+      ...(overrides.precastAssets || {}),
+      characterImages: { ...(base.precastAssets?.characterImages || {}), ...(overrides.precastAssets?.characterImages || {}) },
+      characterVoices: { ...(base.precastAssets?.characterVoices || {}), ...(overrides.precastAssets?.characterVoices || {}) },
+      locationImages: { ...(base.precastAssets?.locationImages || {}), ...(overrides.precastAssets?.locationImages || {}) },
+      propImages: { ...(base.precastAssets?.propImages || {}), ...(overrides.precastAssets?.propImages || {}) },
+    },
     textPool: {
       director: { ...base.textPool.director, ...(overrides.textPool?.director || {}) },
       worker: { ...base.textPool.worker, ...(overrides.textPool?.worker || {}) },
@@ -203,25 +230,30 @@ export const buildDefaultConfig = (overrides: Partial<PipelineConfig> = {}): Pip
       maxConcurrency: overrides.textPool?.maxConcurrency ?? base.textPool.maxConcurrency,
     },
     imagePool: { ...base.imagePool, ...(overrides.imagePool || {}) },
+    ttsPool: { ...base.ttsPool!, ...(overrides.ttsPool || {}) },
     clusterH3: {
       ...base.clusterH3,
       ...(overrides.clusterH3 || {}),
       localCli: overrides.clusterH3?.localCli
-        ? {
-            ...base.clusterH3.localCli!,
-            ...overrides.clusterH3.localCli,
-            ...(overrides.clusterH3.localCli.upscale1080p
-              ? {
-                  upscale1080p: {
-                    ...base.clusterH3.localCli!.upscale1080p!,
-                    ...overrides.clusterH3.localCli.upscale1080p,
-                  },
-                }
-              : {}),
-          }
+        ? { ...base.clusterH3.localCli!, ...overrides.clusterH3.localCli }
         : base.clusterH3.localCli,
+      httpGateway: overrides.clusterH3?.httpGateway
+        ? { ...base.clusterH3.httpGateway!, ...overrides.clusterH3.httpGateway }
+        : base.clusterH3.httpGateway,
+      runningHub: overrides.clusterH3?.runningHub
+        ? { ...overrides.clusterH3.runningHub }
+        : base.clusterH3.runningHub,
     },
-    generation: { ...base.generation, ...(overrides.generation || {}) },
+    generation: {
+      ...base.generation,
+      ...(overrides.generation || {}),
+      ...(overrides.generation?.bgmMoodMap || base.generation.bgmMoodMap
+        ? { bgmMoodMap: { ...(base.generation.bgmMoodMap || {}), ...(overrides.generation?.bgmMoodMap || {}) } }
+        : {}),
+      ...(overrides.generation?.segmentRetakeOverrides || base.generation.segmentRetakeOverrides
+        ? { segmentRetakeOverrides: { ...(base.generation.segmentRetakeOverrides || {}), ...(overrides.generation?.segmentRetakeOverrides || {}) } }
+        : {}),
+    },
   };
 };
 
@@ -237,5 +269,14 @@ export const loadPipelineConfig = (configPath?: string): PipelineConfig => {
     merged.textPool.vision.apiKey = resolveWebAiProxyApiKey();
   }
   if (!merged.imagePool.apiKey) merged.imagePool.apiKey = resolveWebAiProxyApiKey();
+  if (merged.ttsPool && !merged.ttsPool.apiKey) {
+    merged.ttsPool.apiKey = process.env.TTS_API_KEY || resolveWebAiProxyApiKey();
+  }
+  if (merged.clusterH3.httpGateway && !merged.clusterH3.httpGateway.apiKey) {
+    merged.clusterH3.httpGateway.apiKey = process.env.MINIMAX_API_KEY || resolveWebAiProxyApiKey();
+  }
+  if (merged.clusterH3.runningHub && !merged.clusterH3.runningHub.apiKey) {
+    merged.clusterH3.runningHub.apiKey = process.env.RUNNINGHUB_API_KEY || '';
+  }
   return merged;
 };

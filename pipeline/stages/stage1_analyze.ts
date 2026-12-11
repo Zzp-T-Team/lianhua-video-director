@@ -157,43 +157,52 @@ export const runStage1Analyze = async (input: {
   const { config, state, manifest, store, router, episodes, mockMode } = input;
   const project = state.project;
 
-  for (const epMeta of manifest.episodes) {
-    const doc = project.sourceDocuments.find((d) => d.id === epMeta.chapterId);
-    if (!doc) continue;
+  // Phase 1: Parallel LLM story extraction across all episodes (bounded by TextPoolRouter concurrency)
+  const initialCatalog = buildChapterEntityCatalog(project);
+  const analyzedEpisodes = await Promise.all(
+    manifest.episodes.map(async (epMeta) => {
+      const doc = project.sourceDocuments.find((d) => d.id === epMeta.chapterId);
+      if (!doc) return undefined;
+      const started = Date.now();
+      let rawAnalysis: Awaited<ReturnType<typeof requestStoryAnalysis>>;
+      if (mockMode) {
+        rawAnalysis = buildFallbackStoryAnalysis(doc.name, doc.content) as unknown as Awaited<
+          ReturnType<typeof requestStoryAnalysis>
+        >;
+      } else {
+        rawAnalysis = await requestStoryAnalysis(
+          router.configFor('worker'),
+          doc.content,
+          undefined,
+          {
+            entityCatalog: initialCatalog,
+            chapterId: doc.id,
+          },
+        );
+        store.appendUsage({
+          timestamp: new Date().toISOString(),
+          stage: 'stage1_analyze',
+          role: 'worker',
+          model: router.configFor('worker').model,
+          label: `storyAnalysis:ep${epMeta.episodeNumber}`,
+          durationMs: Date.now() - started,
+          ok: true,
+          meta: {
+            characters: (rawAnalysis.characters || []).length,
+            locations: (rawAnalysis.locations || []).length,
+            props: (rawAnalysis.props || []).length,
+            scenes: (rawAnalysis.scenes || []).length,
+          },
+        });
+      }
+      return { epMeta, doc, rawAnalysis };
+    }),
+  );
 
-    const catalog = buildChapterEntityCatalog(project);
-    const started = Date.now();
-    let rawAnalysis: Awaited<ReturnType<typeof requestStoryAnalysis>>;
-    if (mockMode) {
-      rawAnalysis = buildFallbackStoryAnalysis(doc.name, doc.content) as unknown as Awaited<
-        ReturnType<typeof requestStoryAnalysis>
-      >;
-    } else {
-      rawAnalysis = await requestStoryAnalysis(
-        router.configFor('worker'),
-        doc.content,
-        undefined,
-        {
-          entityCatalog: catalog,
-          chapterId: doc.id,
-        },
-      );
-      store.appendUsage({
-        timestamp: new Date().toISOString(),
-        stage: 'stage1_analyze',
-        role: 'worker',
-        model: router.configFor('worker').model,
-        label: `storyAnalysis:ep${epMeta.episodeNumber}`,
-        durationMs: Date.now() - started,
-        ok: true,
-        meta: {
-          characters: (rawAnalysis.characters || []).length,
-          locations: (rawAnalysis.locations || []).length,
-          props: (rawAnalysis.props || []).length,
-          scenes: (rawAnalysis.scenes || []).length,
-        },
-      });
-    }
+  // Phase 2: Deterministic sequential entity reconciliation across episodes in chronological order
+  for (const entry of analyzedEpisodes) {
+    if (!entry) continue;
+    const { epMeta, doc, rawAnalysis } = entry;
 
     const resolved = resolveChapterAnalysisEntities(rawAnalysis, project);
     const resolutions = resolved.conflicts.length
@@ -381,14 +390,17 @@ export const runStage1Analyze = async (input: {
     ];
   }
 
-  const showBible = await planShowBibleWithDirector({
-    router,
-    config,
-    episodes,
-    characters: project.characters,
-    locations: project.locations,
-    props: project.props,
-  });
+  const showBible =
+    manifest.showBible && manifest.inheritedFromRunDir && !config.replanShowBible
+      ? manifest.showBible
+      : await planShowBibleWithDirector({
+          router,
+          config,
+          episodes,
+          characters: project.characters,
+          locations: project.locations,
+          props: project.props,
+        });
 
   manifest.showBible = showBible;
   store.writeJsonArtifact('01_show_bible.json', showBible);
